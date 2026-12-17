@@ -6,6 +6,7 @@ import {
   validateNetworkConfig,
 } from "@mindvault/registry-client";
 import { rootLogger } from "./lib/logger.js";
+import { parseAllowedOrigins, validateAllowedOrigins } from "./lib/corsConfig.js";
 
 const envWithDefaults = applyNetworkEnvDefaults(process.env);
 
@@ -131,6 +132,25 @@ if (networkIssues.length > 0) {
   for (const issue of networkIssues) {
     rootLogger.error({ field: issue.field }, issue.message);
   }
+  process.exit(1);
+}
+
+try {
+  validateAllowedOrigins(
+    parseAllowedOrigins(parsed.data.ALLOWED_ORIGINS, parsed.data.WEB_APP_URL),
+    {
+      isProduction: parsed.data.NODE_ENV === "production",
+      credentials: true,
+    },
+  );
+} catch (err) {
+  rootLogger.error(
+    {
+      event: "config_cors_invalid",
+      error: err instanceof Error ? err.message : String(err),
+    },
+    "invalid CORS configuration",
+  );
   process.exit(1);
 }
 
