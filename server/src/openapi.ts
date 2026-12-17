@@ -1,9 +1,12 @@
 /**
- * OpenAPI 3.0 specification for the MindVault server.
- * Served as JSON at GET /openapi.json and browsable via Swagger UI at GET /docs.
+ * OpenAPI 3.1.0 specification for the MindVault server.
+ * Served as JSON with ETag caching at GET /openapi.json and browsable via Swagger UI at GET /docs.
+ *
+ * Verified automatically against registered Express routes and response payloads
+ * by `server/src/openapi.contract.test.ts`.
  */
 export const openApiSpec = {
-  openapi: "3.0.3",
+  openapi: "3.1.0",
   info: {
     title: "MindVault API",
     version: "1.0.0",
@@ -16,9 +19,12 @@ export const openApiSpec = {
   tags: [
     { name: "Health", description: "Liveness and readiness probes" },
     { name: "Publishers", description: "Publisher registration and profile management" },
+    { name: "Webhooks", description: "Publisher event webhooks and delivery tracking" },
     { name: "Resources", description: "Resource publishing, browsing, and access" },
+    { name: "Payments", description: "Payment receipts and buyer payment history" },
     { name: "Registry", description: "On-chain Soroban vault-registry" },
     { name: "Verify", description: "AI content originality verification (x402 paywalled)" },
+    { name: "Observability", description: "Prometheus metrics and API documentation" },
   ],
   components: {
     securitySchemes: {
@@ -42,42 +48,62 @@ export const openApiSpec = {
         name: "X-Payment",
         description: "Base64-encoded x402 payment payload",
       },
+      MetricsBearerAuth: {
+        type: "http",
+        scheme: "bearer",
+        description: "Optional bearer token configured via METRICS_TOKEN for scraping /metrics",
+      },
     },
     schemas: {
       Error: {
         type: "object",
         properties: {
-          error: { type: "string", example: "Resource not found" },
+          error: { type: ["string", "object"], examples: ["Resource not found"] },
+          message: { type: "string" },
+          detail: { type: "string" },
+          code: { type: "string" },
         },
         required: ["error"],
       },
       RateLimitError: {
         type: "object",
         properties: {
-          error: { type: "string", example: "Too many requests" },
-          code: { type: "string", example: "RATE_LIMITED" },
-          retryAfterSeconds: { type: "integer", example: 60 },
+          error: { type: "string", examples: ["Too many requests"] },
+          code: { type: "string", examples: ["RATE_LIMITED"] },
+          retryAfterSeconds: { type: "integer", examples: [60] },
         },
         required: ["error", "code", "retryAfterSeconds"],
       },
       HealthResponse: {
         type: "object",
+        required: ["status", "service", "timestamp"],
         properties: {
-          status: { type: "string", example: "ok" },
-          service: { type: "string", example: "mindvault" },
+          status: { type: "string", enum: ["ok"] },
+          service: { type: "string", examples: ["mindvault"] },
           timestamp: { type: "string", format: "date-time" },
+        },
+      },
+      DependencyCheck: {
+        type: "object",
+        required: ["status", "latencyMs"],
+        properties: {
+          status: { type: "string", enum: ["ok", "error"] },
+          latencyMs: { type: "number", minimum: 0 },
+          error: { type: "string" },
+          details: { type: "object" },
         },
       },
       ReadinessResponse: {
         type: "object",
+        required: ["status", "service", "timestamp"],
         properties: {
-          status: { type: "string", enum: ["ok", "degraded", "unavailable"] },
-          service: { type: "string", example: "mindvault" },
+          status: { type: "string", enum: ["ok", "error", "shutting_down"] },
+          service: { type: "string", examples: ["mindvault"] },
           checks: {
             type: "object",
             properties: {
-              database: { type: "string", enum: ["ok", "error"] },
-              sorobanRpc: { type: "string", enum: ["ok", "error"] },
+              database: { $ref: "#/components/schemas/DependencyCheck" },
+              sorobanRpc: { $ref: "#/components/schemas/DependencyCheck" },
             },
           },
           timestamp: { type: "string", format: "date-time" },
@@ -85,6 +111,7 @@ export const openApiSpec = {
       },
       Publisher: {
         type: "object",
+        required: ["id", "name", "email", "walletAddress", "createdAt"],
         properties: {
           id: { type: "string" },
           name: { type: "string" },
@@ -97,11 +124,11 @@ export const openApiSpec = {
         type: "object",
         required: ["name", "email", "walletAddress"],
         properties: {
-          name: { type: "string", example: "Alice" },
-          email: { type: "string", format: "email", example: "alice@example.com" },
+          name: { type: "string", examples: ["Alice"] },
+          email: { type: "string", format: "email", examples: ["alice@example.com"] },
           walletAddress: {
             type: "string",
-            example: "GABC...XYZ",
+            examples: ["GABC...XYZ"],
             description: "Stellar wallet address",
           },
         },
@@ -111,6 +138,7 @@ export const openApiSpec = {
           { $ref: "#/components/schemas/Publisher" },
           {
             type: "object",
+            required: ["apiKey"],
             properties: {
               apiKey: {
                 type: "string",
@@ -120,35 +148,145 @@ export const openApiSpec = {
           },
         ],
       },
-      Resource: {
+      PublisherWebhook: {
         type: "object",
+        required: ["id", "publisherId", "url", "secretPreview", "events", "enabled", "createdAt"],
         properties: {
           id: { type: "string" },
+          publisherId: { type: "string" },
+          url: { type: "string", format: "uri" },
+          secretPreview: { type: "string" },
+          events: {
+            type: "array",
+            items: {
+              type: "string",
+              enum: ["resource.purchased", "resource.verified", "resource.flagged"],
+            },
+          },
+          enabled: { type: "boolean" },
+          createdAt: { type: "string", format: "date-time" },
+          updatedAt: { type: "string", format: "date-time" },
+        },
+      },
+      PublisherWebhookCreated: {
+        allOf: [
+          { $ref: "#/components/schemas/PublisherWebhook" },
+          {
+            type: "object",
+            required: ["secret"],
+            properties: {
+              secret: {
+                type: "string",
+                description: "HMAC-SHA256 signing secret shown once upon creation",
+              },
+            },
+          },
+        ],
+      },
+      WebhookCreateRequest: {
+        type: "object",
+        required: ["url", "events"],
+        properties: {
+          url: { type: "string", format: "uri", description: "Public HTTPS webhook endpoint" },
+          events: {
+            type: "array",
+            minItems: 1,
+            items: {
+              type: "string",
+              enum: ["resource.purchased", "resource.verified", "resource.flagged"],
+            },
+          },
+          enabled: { type: "boolean", default: true },
+        },
+      },
+      WebhookAttemptResult: {
+        type: "object",
+        required: ["deliveryId", "status", "attempts", "statusCode", "error"],
+        properties: {
+          deliveryId: { type: "string" },
+          status: { type: "string", enum: ["delivered", "retrying", "dead_letter"] },
+          attempts: { type: "integer", minimum: 1 },
+          statusCode: { type: ["integer", "null"] },
+          error: { type: ["string", "null"] },
+        },
+      },
+      WebhookDelivery: {
+        type: "object",
+        required: [
+          "id",
+          "webhookId",
+          "publisherId",
+          "eventType",
+          "status",
+          "attempts",
+          "maxAttempts",
+        ],
+        properties: {
+          id: { type: "string" },
+          webhookId: { type: "string" },
+          publisherId: { type: "string" },
+          eventType: { type: "string" },
+          payload: { type: "object" },
+          status: { type: "string", enum: ["pending", "delivered", "retrying", "dead_letter"] },
+          attempts: { type: "integer", minimum: 0 },
+          maxAttempts: { type: "integer", minimum: 1 },
+          lastStatusCode: { type: ["integer", "null"] },
+          lastError: { type: ["string", "null"] },
+          nextAttemptAt: { type: ["string", "null"], format: "date-time" },
+          deliveredAt: { type: ["string", "null"], format: "date-time" },
+          deadLetteredAt: { type: ["string", "null"], format: "date-time" },
+          createdAt: { type: "string", format: "date-time" },
+          updatedAt: { type: "string", format: "date-time" },
+        },
+      },
+      Resource: {
+        type: "object",
+        required: ["id", "title"],
+        properties: {
+          id: { type: "string" },
+          publisherId: { type: "string" },
           title: { type: "string" },
-          description: { type: "string", nullable: true },
-          price: { type: "string", example: "0.50" },
+          description: { type: ["string", "null"] },
+          price: { type: "string", examples: ["0.50"] },
           walletAddress: { type: "string" },
           resourceType: { type: "string", enum: ["file", "link"] },
-          verificationStatus: { type: "string", enum: ["pending", "verified", "rejected"] },
+          mimeType: { type: ["string", "null"] },
+          verificationStatus: {
+            type: "string",
+            enum: ["pending", "verified", "rejected", "skipped"],
+          },
+          verificationId: { type: ["string", "null"] },
           listed: { type: "boolean" },
           onchainStatus: { type: "string", enum: ["none", "pending", "registered", "failed"] },
-          onchainTxHash: { type: "string", nullable: true },
+          onchainTxHash: { type: ["string", "null"] },
           tags: { type: "array", items: { type: "string" } },
           contentHash: {
-            type: "string",
-            nullable: true,
+            type: ["string", "null"],
             description:
               "SHA-256 content integrity anchor recorded in the on-chain registry metadata; null when no anchor is available.",
           },
           accessUrl: { type: "string", format: "uri" },
+          thumbnailUrl: { type: "string", format: "uri" },
           createdAt: { type: "string", format: "date-time" },
+        },
+      },
+      PaymentReceipt: {
+        type: "object",
+        required: ["id", "resourceId", "amount", "payerAddress", "recipientAddress", "paidAt"],
+        properties: {
+          id: { type: "string" },
+          resourceId: { type: "string" },
+          amount: { type: "string", examples: ["0.50"] },
+          payerAddress: { type: "string" },
+          recipientAddress: { type: "string" },
+          paidAt: { type: "string", format: "date-time" },
         },
       },
       VerificationResult: {
         type: "object",
         properties: {
           isOriginal: { type: "boolean" },
-          confidence: { type: "number", format: "float", minimum: 0, maximum: 1 },
+          confidence: { type: "number", minimum: 0, maximum: 1 },
           flags: {
             type: "array",
             items: { type: "string" },
@@ -160,13 +298,14 @@ export const openApiSpec = {
               promptTokens: { type: "integer" },
               completionTokens: { type: "integer" },
               totalTokens: { type: "integer" },
-              estimatedCostUsd: { type: "number", format: "float" },
+              estimatedCostUsd: { type: "number" },
             },
           },
         },
       },
       AgentStatusResponse: {
         type: "object",
+        required: ["agent", "stats", "usage", "recentActivity"],
         properties: {
           agent: {
             type: "object",
@@ -219,14 +358,16 @@ export const openApiSpec = {
       },
       RegistryStatusResponse: {
         type: "object",
+        required: ["contractId", "network", "resourceCount"],
         properties: {
           contractId: { type: "string" },
-          network: { type: "string", example: "testnet" },
-          resourceCount: { type: "integer" },
+          network: { type: "string", examples: ["testnet"] },
+          resourceCount: { type: "integer", minimum: 0 },
         },
       },
       UnsignedTxResponse: {
         type: "object",
+        required: ["unsignedXdr", "networkPassphrase"],
         properties: {
           unsignedXdr: {
             type: "string",
@@ -259,7 +400,8 @@ export const openApiSpec = {
         tags: ["Health"],
         summary: "Readiness probe",
         operationId: "getHealthReady",
-        description: "Checks database and Soroban RPC connectivity.",
+        description:
+          "Checks database and Soroban RPC connectivity. Immediately returns 503 when shutting down.",
         responses: {
           "200": {
             description: "All dependencies healthy",
@@ -268,7 +410,29 @@ export const openApiSpec = {
             },
           },
           "503": {
-            description: "One or more dependencies unavailable",
+            description: "Service shutting down or one or more dependencies unavailable",
+            content: {
+              "application/json": { schema: { $ref: "#/components/schemas/ReadinessResponse" } },
+            },
+          },
+        },
+      },
+    },
+    "/ready": {
+      get: {
+        tags: ["Health"],
+        summary: "Readiness probe alias",
+        operationId: "getReady",
+        description: "Alias for /health/ready. Immediately returns 503 during graceful shutdown.",
+        responses: {
+          "200": {
+            description: "All dependencies healthy",
+            content: {
+              "application/json": { schema: { $ref: "#/components/schemas/ReadinessResponse" } },
+            },
+          },
+          "503": {
+            description: "Service shutting down or one or more dependencies unavailable",
             content: {
               "application/json": { schema: { $ref: "#/components/schemas/ReadinessResponse" } },
             },
@@ -299,6 +463,10 @@ export const openApiSpec = {
                 schema: { $ref: "#/components/schemas/PublisherRegisterResponse" },
               },
             },
+          },
+          "400": {
+            description: "Validation error",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
           },
           "409": {
             description: "Email already registered",
@@ -452,6 +620,164 @@ export const openApiSpec = {
       },
     },
 
+    // ── Webhooks ────────────────────────────────────────────────────────────
+    "/publishers/me/webhooks": {
+      post: {
+        tags: ["Webhooks"],
+        summary: "Register a publisher event webhook",
+        operationId: "createPublisherWebhook",
+        security: [{ ApiKeyAuth: [] }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/WebhookCreateRequest" },
+            },
+          },
+        },
+        responses: {
+          "201": {
+            description: "Webhook registered — signing secret shown once",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/PublisherWebhookCreated" },
+              },
+            },
+          },
+          "400": {
+            description: "Invalid payload or URL blocked by SSRF guard",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+          "401": {
+            description: "Unauthorized",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+      get: {
+        tags: ["Webhooks"],
+        summary: "List publisher webhooks",
+        operationId: "listPublisherWebhooks",
+        security: [{ ApiKeyAuth: [] }],
+        responses: {
+          "200": {
+            description: "Array of registered webhooks",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "array",
+                  items: { $ref: "#/components/schemas/PublisherWebhook" },
+                },
+              },
+            },
+          },
+          "401": {
+            description: "Unauthorized",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
+    "/publishers/me/webhooks/{id}": {
+      delete: {
+        tags: ["Webhooks"],
+        summary: "Delete a publisher webhook",
+        operationId: "deletePublisherWebhook",
+        security: [{ ApiKeyAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": {
+            description: "Webhook deleted",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["message", "id"],
+                  properties: {
+                    message: { type: "string" },
+                    id: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          "401": {
+            description: "Unauthorized",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+          "404": {
+            description: "Webhook not found",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
+    "/publishers/me/webhooks/{id}/test": {
+      post: {
+        tags: ["Webhooks"],
+        summary: "Trigger a signed test delivery to a publisher webhook",
+        operationId: "testPublisherWebhook",
+        security: [{ ApiKeyAuth: [] }],
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": {
+            description: "Test delivery attempt result",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/WebhookAttemptResult" },
+              },
+            },
+          },
+          "401": {
+            description: "Unauthorized",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+          "404": {
+            description: "Webhook not found",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
+    "/publishers/me/webhooks/{id}/deliveries": {
+      get: {
+        tags: ["Webhooks"],
+        summary: "List recent webhook deliveries and dead-letter records",
+        operationId: "listWebhookDeliveries",
+        security: [{ ApiKeyAuth: [] }],
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+          {
+            name: "limit",
+            in: "query",
+            required: false,
+            schema: { type: "integer", minimum: 1, maximum: 100, default: 25 },
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Recent webhook deliveries",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "array",
+                  items: { $ref: "#/components/schemas/WebhookDelivery" },
+                },
+              },
+            },
+          },
+          "401": {
+            description: "Unauthorized",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+          "404": {
+            description: "Webhook not found",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
+
     // ── Resources ───────────────────────────────────────────────────────────
     "/resources": {
       get: {
@@ -459,6 +785,41 @@ export const openApiSpec = {
         summary: "Browse public resource catalog",
         operationId: "listResources",
         parameters: [
+          {
+            name: "verificationStatus",
+            in: "query",
+            required: false,
+            schema: { type: "string", enum: ["verified", "pending", "rejected"] },
+            description: "Filter by AI verification status.",
+          },
+          {
+            name: "minPrice",
+            in: "query",
+            required: false,
+            schema: { type: "string", pattern: "^\\d+(\\.\\d+)?$" },
+            description: "Minimum USDC price filter.",
+          },
+          {
+            name: "maxPrice",
+            in: "query",
+            required: false,
+            schema: { type: "string", pattern: "^\\d+(\\.\\d+)?$" },
+            description: "Maximum USDC price filter.",
+          },
+          {
+            name: "resourceType",
+            in: "query",
+            required: false,
+            schema: { type: "string", enum: ["file", "link"] },
+            description: "Filter by resource type.",
+          },
+          {
+            name: "owner",
+            in: "query",
+            required: false,
+            schema: { type: "string" },
+            description: "Filter by publisher wallet address.",
+          },
           {
             name: "search",
             in: "query",
@@ -521,6 +882,10 @@ export const openApiSpec = {
               },
             },
           },
+          "400": {
+            description: "Invalid query parameters",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
         },
       },
       post: {
@@ -538,11 +903,11 @@ export const openApiSpec = {
                 properties: {
                   title: { type: "string" },
                   description: { type: "string" },
-                  price: { type: "string", example: "0.50", description: "USDC price" },
+                  price: { type: "string", examples: ["0.50"], description: "USDC price" },
                   walletAddress: { type: "string", description: "Override publisher wallet" },
                   file: {
                     type: "string",
-                    format: "binary",
+                    contentEncoding: "binary",
                     description: "File upload (omit for link resource)",
                   },
                   externalUrl: {
@@ -560,7 +925,7 @@ export const openApiSpec = {
                 properties: {
                   title: { type: "string" },
                   description: { type: "string" },
-                  price: { type: "string", example: "0.50" },
+                  price: { type: "string", examples: ["0.50"] },
                   walletAddress: { type: "string" },
                   externalUrl: { type: "string", format: "uri" },
                 },
@@ -579,6 +944,10 @@ export const openApiSpec = {
           },
           "401": {
             description: "Unauthorized",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+          "409": {
+            description: "Idempotent request already in progress",
             content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
           },
           "429": {
@@ -628,6 +997,28 @@ export const openApiSpec = {
         },
       },
     },
+    "/resources/{id}/thumbnail": {
+      get: {
+        tags: ["Resources"],
+        summary: "Download public image thumbnail for a resource",
+        operationId: "getResourceThumbnail",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": {
+            description: "Thumbnail image bytes",
+            content: {
+              "image/*": {
+                schema: { type: "string", contentEncoding: "binary" },
+              },
+            },
+          },
+          "404": {
+            description: "Thumbnail not found",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
     "/resources/{id}": {
       get: {
         tags: ["Resources"],
@@ -661,7 +1052,21 @@ export const openApiSpec = {
         security: [{ ApiKeyAuth: [], RequestSignature: [] }],
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
         responses: {
-          "200": { description: "Resource delisted" },
+          "200": {
+            description: "Resource delisted",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  required: ["message", "id"],
+                  properties: {
+                    message: { type: "string" },
+                    id: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
           "401": {
             description: "Unauthorized",
             content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
@@ -782,7 +1187,7 @@ export const openApiSpec = {
               schema: {
                 type: "object",
                 required: ["price"],
-                properties: { price: { type: "string", example: "1.00" } },
+                properties: { price: { type: "string", examples: ["1.00"] } },
               },
             },
           },
@@ -825,7 +1230,7 @@ export const openApiSpec = {
                 required: ["signedXdr", "price"],
                 properties: {
                   signedXdr: { type: "string" },
-                  price: { type: "string", example: "1.00" },
+                  price: { type: "string", examples: ["1.00"] },
                 },
               },
             },
@@ -959,6 +1364,57 @@ export const openApiSpec = {
       },
     },
 
+    // ── Payments ────────────────────────────────────────────────────────────
+    "/payments/{id}/receipt": {
+      get: {
+        tags: ["Payments"],
+        summary: "Fetch payment receipt by payment ID",
+        operationId: "getPaymentReceipt",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": {
+            description: "Payment receipt",
+            content: {
+              "application/json": { schema: { $ref: "#/components/schemas/PaymentReceipt" } },
+            },
+          },
+          "404": {
+            description: "Receipt not found",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
+    "/buyers/{address}/payments": {
+      get: {
+        tags: ["Payments"],
+        summary: "List payment history for a buyer wallet address",
+        operationId: "getBuyerPayments",
+        parameters: [
+          {
+            name: "address",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+            description: "Buyer Stellar wallet address",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Array of buyer payment receipts",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "array",
+                  items: { $ref: "#/components/schemas/PaymentReceipt" },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+
     // ── Registry ────────────────────────────────────────────────────────────
     "/registry/status": {
       get: {
@@ -1035,6 +1491,67 @@ export const openApiSpec = {
             description: "Agent status",
             content: {
               "application/json": { schema: { $ref: "#/components/schemas/AgentStatusResponse" } },
+            },
+          },
+        },
+      },
+    },
+
+    // ── Observability & Docs ────────────────────────────────────────────────
+    "/metrics": {
+      get: {
+        tags: ["Observability"],
+        summary: "Prometheus metrics exposition endpoint",
+        operationId: "getMetrics",
+        security: [{ MetricsBearerAuth: [] }, {}],
+        responses: {
+          "200": {
+            description: "Prometheus text exposition format",
+            content: {
+              "text/plain": {
+                schema: { type: "string" },
+              },
+            },
+          },
+          "401": {
+            description: "Unauthorized when METRICS_TOKEN or CIDR allowlist is enforced",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
+    "/openapi.json": {
+      get: {
+        tags: ["Observability"],
+        summary: "Machine-readable OpenAPI 3.1.0 specification",
+        operationId: "getOpenApiSpec",
+        responses: {
+          "200": {
+            description: "OpenAPI 3.1.0 JSON document",
+            content: {
+              "application/json": {
+                schema: { type: "object" },
+              },
+            },
+          },
+          "304": {
+            description: "Not Modified (matching If-None-Match ETag)",
+          },
+        },
+      },
+    },
+    "/docs": {
+      get: {
+        tags: ["Observability"],
+        summary: "Interactive Swagger UI documentation",
+        operationId: "getApiDocs",
+        responses: {
+          "200": {
+            description: "Swagger UI HTML page",
+            content: {
+              "text/html": {
+                schema: { type: "string" },
+              },
             },
           },
         },

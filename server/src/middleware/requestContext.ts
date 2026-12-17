@@ -14,7 +14,7 @@ let processSequence = 0;
  */
 export function generateCorrelationId(): string {
   const pidHex = (process.pid & 0xffff).toString(16).padStart(4, "0");
-  const seqHex = ((++processSequence) & 0xffff).toString(16).padStart(4, "0");
+  const seqHex = (++processSequence & 0xffff).toString(16).padStart(4, "0");
   const randHex = randomBytes(4).toString("hex");
   const cuid = createId();
   return `cid_${pidHex}${seqHex}_${randHex}_${cuid}`;
@@ -33,24 +33,30 @@ export function requestContextMiddleware(req: Request, res: Response, next: Next
   res.setHeader(REQUEST_ID_HEADER, correlationId);
   res.setHeader(CORRELATION_ID_HEADER, correlationId);
 
-  runWithRequestContext(correlationId, () => {
-    const log = getLogger();
-    const start = Date.now();
+  const rawRoute = req.path ?? req.originalUrl ?? req.url;
 
-    res.on("finish", () => {
-      log.info(
-        {
-          event: "http_request",
-          correlationId,
-          method: req.method,
-          path: req.originalUrl || req.url,
-          statusCode: res.statusCode,
-          durationMs: Date.now() - start,
-        },
-        "request completed",
-      );
-    });
+  runWithRequestContext(
+    correlationId,
+    () => {
+      const log = getLogger();
+      const start = Date.now();
 
-    next();
-  });
+      res.on("finish", () => {
+        log.info(
+          {
+            event: "http_request",
+            correlationId,
+            method: req.method,
+            path: req.originalUrl || req.url,
+            statusCode: res.statusCode,
+            durationMs: Date.now() - start,
+          },
+          "request completed",
+        );
+      });
+
+      next();
+    },
+    rawRoute,
+  );
 }

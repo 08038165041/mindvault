@@ -25,6 +25,8 @@ const EVENT_TRANSFER = "transfer";
 const EVENT_SET_LISTED = "setlisted";
 
 let intervalHandle: ReturnType<typeof setInterval> | null = null;
+let stopped = false;
+let activePoll: Promise<void> | null = null;
 
 function loadLastLedger(): number {
   try {
@@ -292,6 +294,7 @@ async function pollEvents(): Promise<void> {
     let maxLedger = lastLedger;
 
     for (const event of events) {
+      if (stopped) break;
       if (event.ledger > maxLedger) maxLedger = event.ledger;
 
       const eventType = extractTopicSymbol(event.topic);
@@ -332,19 +335,36 @@ async function pollEvents(): Promise<void> {
   }
 }
 
+function runPoll(): void {
+  if (stopped || activePoll) return;
+  const run = pollEvents().finally(() => {
+    if (activePoll === run) {
+      activePoll = null;
+    }
+  });
+  activePoll = run;
+}
+
 export function startEventListener(): void {
+  if (intervalHandle) return;
+  stopped = false;
   getLogger().info(
     { event: "event_listener_start", intervalMs: POLL_INTERVAL_MS, contractId: CONTRACT_ID },
     "starting registry event listener",
   );
 
-  pollEvents();
-  intervalHandle = setInterval(pollEvents, POLL_INTERVAL_MS);
+  runPoll();
+  intervalHandle = setInterval(runPoll, POLL_INTERVAL_MS);
+  intervalHandle.unref?.();
 }
 
-export function stopEventListener(): void {
+export async function stopEventListener(): Promise<void> {
+  stopped = true;
   if (intervalHandle) {
     clearInterval(intervalHandle);
     intervalHandle = null;
+  }
+  if (activePoll) {
+    await activePoll;
   }
 }

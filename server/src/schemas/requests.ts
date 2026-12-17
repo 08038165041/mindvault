@@ -104,3 +104,17 @@ export const catalogQuerySchema = z
       path: ["minPrice"],
     },
   );
+
+export const webhookSubscribableEventSchema = z.enum([
+  "resource.purchased",
+  "resource.verified",
+  "resource.flagged",
+]);
+
+export const createWebhookSchema = z
+  .object({
+    url: z.url(),
+    events: z.array(webhookSubscribableEventSchema).min(1),
+    enabled: z.boolean().optional(),
+  })
+  .strict();
