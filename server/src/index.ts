@@ -13,6 +13,11 @@ import { pgClient } from "./db/client.js";
 import { startPoolMetrics, stopPoolMetrics } from "./db/client.js";
 import { startRetryPendingWorker, stopRetryPendingWorker } from "./workers/retryPendingWorker.js";
 import { startEventListener, stopEventListener } from "./workers/eventListener.js";
+import {
+  startReceiptReconciliationJob,
+  stopReceiptReconciliationJob,
+} from "./services/reconciliationService.js";
+import { verifyDatabaseSchema } from "./db/schemaCheck.js";
 import { closeRateLimitStore } from "./lib/rateLimit/index.js";
 
 initSentry();
@@ -33,6 +38,33 @@ const server: Server = app.listen(config.PORT, () => {
   startRetryPendingWorker();
   startEventListener();
   startPoolMetrics();
+  startReceiptReconciliationJob({
+    intervalMs: config.RECONCILIATION_INTERVAL_MS,
+    windowHours: config.RECONCILIATION_WINDOW_HOURS,
+    rpcConcurrency: config.RECONCILIATION_RPC_CONCURRENCY,
+  });
+
+  // Startup database schema-drift verification (#366)
+  void verifyDatabaseSchema().then((schemaStatus) => {
+    if (!schemaStatus.aligned) {
+      rootLogger.error(
+        {
+          event: "startup_schema_drift",
+          reason: schemaStatus.reason,
+          missingTables: schemaStatus.missingTables,
+          missingColumns: schemaStatus.missingColumns,
+          missingEnums: schemaStatus.missingEnums,
+          missingEnumValues: schemaStatus.missingEnumValues,
+          pendingMigrations: schemaStatus.pendingMigrations,
+          error: schemaStatus.error,
+        },
+        "database schema drift detected at startup",
+      );
+      if (config.FAIL_ON_SCHEMA_DRIFT) {
+        process.exit(1);
+      }
+    }
+  });
 });
 
 let shuttingDown = false;
@@ -43,6 +75,7 @@ async function gracefulShutdown(signal: string): Promise<void> {
 
   stopRetryPendingWorker();
   stopEventListener();
+  stopReceiptReconciliationJob();
   stopPoolMetrics();
 
   // Stop passing readiness checks so load balancers drain us before we close.

@@ -11,6 +11,7 @@
     "start": "node dist/index.js",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
+    "db:check": "tsx scripts/db-check.ts",
     "db:studio": "drizzle-kit studio",
     "generate-wallet": "tsx scripts/generate-wallet.ts",
     "setup-usdc": "tsx scripts/setup-usdc.ts",

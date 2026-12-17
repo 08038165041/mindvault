@@ -59,6 +59,20 @@ const envSchema = z.object({
   // Bearer auth or ?token=. If unset, the endpoint is disabled.
   METRICS_TOKEN: z.string().optional(),
 
+  // Admin endpoint token — if set, requests to /admin/* must supply it via
+  // Authorization: Bearer <token> or X-Admin-Token. If unset, admin endpoints
+  // are disabled.
+  ADMIN_TOKEN: z.string().optional(),
+
+  // Scheduled on-chain receipt reconciliation job (#365). Set to 0 to disable.
+  RECONCILIATION_INTERVAL_MS: z.coerce.number().int().min(0).default(900_000),
+  RECONCILIATION_WINDOW_HOURS: z.coerce.number().positive().default(24),
+  RECONCILIATION_RPC_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(5),
+
+  // Startup schema-drift check (#366). When true, fail fast on startup if
+  // required Postgres migrations or schema objects are missing.
+  FAIL_ON_SCHEMA_DRIFT: z.coerce.boolean().default(false),
+
   // Sentry error tracking — when DSN is set, unhandled errors are reported.
   SENTRY_DSN: z.string().url().optional(),
 

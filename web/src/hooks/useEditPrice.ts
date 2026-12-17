@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { prepareSetPrice, submitSetPrice } from "../api/resources.js";
 import { checkNetwork } from "./useNetworkCheck.js";
+import { getActiveWalletAdapter } from "../lib/walletAdapter.js";
 
 type Status = "idle" | "preparing" | "signing" | "submitting" | "confirmed" | "error";
 
@@ -26,21 +27,29 @@ export function useEditPrice(resourceId: string, apiKey: string) {
         return;
       }
 
-      // Step 2 — ask Freighter (or any SEP-43 wallet) to sign
+      // Step 2 — ask active SEP-43 wallet (or Freighter fallback) to sign
       setStatus("signing");
-      const freighter = await import("@stellar/freighter-api");
-      const result = await freighter.signTransaction(unsignedXdr, {
-        networkPassphrase,
-      });
+      const activeAdapter = getActiveWalletAdapter();
+      let signedXdr: string | undefined;
 
-      if ("error" in result && result.error) {
-        throw new Error(
-          typeof result.error === "string" ? result.error : "Wallet rejected signing",
-        );
+      if (activeAdapter) {
+        const res = await activeAdapter.signTransaction(unsignedXdr, { networkPassphrase });
+        signedXdr = res.signedTxXdr;
+      } else {
+        const freighter = await import("@stellar/freighter-api");
+        const result = await freighter.signTransaction(unsignedXdr, {
+          networkPassphrase,
+        });
+
+        if ("error" in result && result.error) {
+          throw new Error(
+            typeof result.error === "string" ? result.error : "Wallet rejected signing",
+          );
+        }
+
+        signedXdr =
+          "signedTxXdr" in result ? result.signedTxXdr : (result as any).result?.signedTxXdr;
       }
-
-      const signedXdr =
-        "signedTxXdr" in result ? result.signedTxXdr : (result as any).result?.signedTxXdr;
       if (!signedXdr) throw new Error("No signed transaction returned by wallet");
 
       // Step 3 — submit signed XDR and sync DB price

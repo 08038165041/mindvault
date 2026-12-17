@@ -242,7 +242,7 @@ router.get("/resources/:id", dynamicPaywall, async (req, res) => {
 
   // Record payment — best-effort payer extraction, never blocks delivery
   let payerAddress = "unknown";
-  const paymentHeader = req.headers["x-payment"];
+  const paymentHeader = req.headers["x-payment"] ?? req.headers["payment-signature"];
   if (paymentHeader && typeof paymentHeader === "string") {
     const { payer, parseError } = parsePayerFromXPayment(paymentHeader);
     if (payer) {

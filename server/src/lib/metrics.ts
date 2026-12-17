@@ -48,3 +48,23 @@ export const cacheMisses = new Counter({
   labelNames: ["cache"] as const,
   registers: [metricsRegistry],
 });
+
+// On-chain receipt reconciliation (#365)
+export const reconciliationDiscrepancies = new Gauge({
+  name: "reconciliation_discrepancies",
+  help: "Number of receipt reconciliation discrepancies detected in the latest audit run",
+  labelNames: ["kind"] as const,
+  registers: [metricsRegistry],
+});
+
+export const reconciliationCheckedPayments = new Gauge({
+  name: "reconciliation_checked_payments",
+  help: "Total Postgres payments inspected in the latest receipt reconciliation run",
+  registers: [metricsRegistry],
+});
+
+export const reconciliationLastRunTimestamp = new Gauge({
+  name: "reconciliation_last_run_timestamp_seconds",
+  help: "Unix timestamp (seconds) of the last completed receipt reconciliation run",
+  registers: [metricsRegistry],
+});

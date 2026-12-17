@@ -4,6 +4,8 @@ import {
   Errors,
   listResources,
   networkPassphraseForX402,
+  type PaymentReceipt,
+  type PurchaseReceiptAnchor,
   type Resource,
 } from "@mindvault/registry-client";
 import { config } from "../config.js";
@@ -21,7 +23,7 @@ export const registryClient = new Client({
 });
 
 export { NETWORK_PASSPHRASE, keypair as registryKeypair };
-export type { Resource };
+export type { Resource, PaymentReceipt, PurchaseReceiptAnchor };
 
 /**
  * Fetch a resource from the on-chain vault registry.
@@ -56,6 +58,57 @@ export async function getResourcePage(start: number, limit: number): Promise<Res
 export async function resourceCount(): Promise<number> {
   const tx = await registryClient.count();
   return Number(tx.result);
+}
+
+/**
+ * Fetch an on-chain payment receipt by its caller-assigned receipt_id.
+ * Returns null if no receipt exists on-chain (`NotFound`).
+ */
+export async function getPaymentReceipt(receiptId: string): Promise<PaymentReceipt | null> {
+  const tx = await registryClient.get_payment({ receipt_id: receiptId });
+  const result = tx.result;
+  if (result.isErr()) {
+    const err = result.unwrapErr();
+    if (err.message === Errors[2].message) return null; // NotFound
+    throw new Error(`Contract error: ${err.message}`);
+  }
+  return result.unwrap();
+}
+
+/**
+ * Fetch the most recent on-chain payment receipt recorded for `(resourceId, payer)`.
+ * Returns null if no receipt exists on-chain (`NotFound`).
+ */
+export async function getPaymentReceiptByPair(
+  resourceId: string,
+  payer: string,
+): Promise<PaymentReceipt | null> {
+  const tx = await registryClient.get_payment_receipt({ resource_id: resourceId, payer });
+  const result = tx.result;
+  if (result.isErr()) {
+    const err = result.unwrapErr();
+    if (err.message === Errors[2].message) return null; // NotFound
+    throw new Error(`Contract error: ${err.message}`);
+  }
+  return result.unwrap();
+}
+
+/**
+ * Fetch an immutable on-chain purchase receipt anchor for `(resourceId, buyer)`.
+ * Returns null if no anchor exists on-chain (`NotFound`).
+ */
+export async function getPurchaseReceiptAnchor(
+  resourceId: string,
+  buyer: string,
+): Promise<PurchaseReceiptAnchor | null> {
+  const tx = await registryClient.get_purchase_receipt({ resource_id: resourceId, buyer });
+  const result = tx.result;
+  if (result.isErr()) {
+    const err = result.unwrapErr();
+    if (err.message === Errors[2].message) return null; // NotFound
+    throw new Error(`Contract error: ${err.message}`);
+  }
+  return result.unwrap();
 }
 
 /**

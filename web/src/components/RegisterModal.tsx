@@ -1,17 +1,25 @@
 /// <reference path="../types/freighter.d.ts" />
 import React, { useState } from "react";
 import { prepareRegisterTx, submitRegisterTx, RegistrationError } from "../api/resources.js";
+import { getActiveWalletAdapter, type WalletAdapter } from "../lib/walletAdapter.js";
 
 interface RegisterModalProps {
   resourceId: string;
   apiKey: string;
+  walletAdapter?: WalletAdapter | null;
   onClose: () => void;
   onConfirmed: (txHash: string) => void;
 }
 
 type RegistrationState = "preparing" | "signing" | "submitting" | "success" | "failed";
 
-export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: RegisterModalProps) {
+export function RegisterModal({
+  resourceId,
+  apiKey,
+  walletAdapter,
+  onClose,
+  onConfirmed,
+}: RegisterModalProps) {
   const [state, setState] = useState<RegistrationState>("preparing");
   const [error, setError] = useState<string>("");
   const [nextSteps, setNextSteps] = useState<string[]>([]);
@@ -44,15 +52,24 @@ export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: Regi
     try {
       setState("submitting");
 
-      // Check if Freighter is available
-      if (!window.freighterApi) {
-        throw new Error("Freighter wallet not found. Please install Freighter extension.");
-      }
+      const activeAdapter = walletAdapter ?? getActiveWalletAdapter();
+      let signedXdr: string;
 
-      // Sign the transaction with Freighter
-      const signedXdr = await window.freighterApi.signTransaction(unsignedXdr, {
-        networkPassphrase,
-      });
+      if (activeAdapter) {
+        const signed = await activeAdapter.signTransaction(unsignedXdr, {
+          networkPassphrase,
+        });
+        signedXdr = signed.signedTxXdr;
+      } else {
+        // Legacy fallback when RegisterModal is used without a connected adapter
+        if (!window.freighterApi) {
+          throw new Error("Freighter wallet not found. Please install Freighter extension.");
+        }
+        const signed = await window.freighterApi.signTransaction(unsignedXdr, {
+          networkPassphrase,
+        });
+        signedXdr = typeof signed === "string" ? signed : signed.signedTxXdr;
+      }
 
       // Submit the signed transaction
       const result = await submitRegisterTx(resourceId, signedXdr, apiKey);

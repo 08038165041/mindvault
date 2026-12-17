@@ -1,123 +1,240 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  getWalletAdapter,
+  getWalletAdapters,
+  setActiveWalletAdapter,
+  type WalletAdapter,
+  type WalletId,
+} from "../lib/walletAdapter.js";
 
 export type WalletStatus = "restoring" | "disconnected" | "connected" | "error";
 
 export interface WalletState {
   status: WalletStatus;
   address: string | null;
+  networkPassphrase: string | null;
+  walletId: WalletId | null;
+  adapter: WalletAdapter | null;
+  adapters: readonly WalletAdapter[];
+  lastUsedWalletId: WalletId | null;
   error: string | null;
-  connect: () => Promise<void>;
+  connect: (walletId?: WalletId) => Promise<void>;
+  switchWallet: (walletId: WalletId) => Promise<void>;
   disconnect: () => void;
 }
 
-const STORAGE_KEY = "mindvault-wallet-address";
+export const WALLET_ADDRESS_STORAGE_KEY = "mindvault-wallet-address";
+export const WALLET_ADAPTER_STORAGE_KEY = "mindvault-wallet-adapter";
+
+function readStoredWalletId(): WalletId | null {
+  const raw = localStorage.getItem(WALLET_ADAPTER_STORAGE_KEY);
+  if (raw === "freighter" || raw === "xbull" || raw === "albedo" || raw === "lobstr") {
+    return raw;
+  }
+  return null;
+}
 
 /**
- * Manages Freighter wallet connection with localStorage persistence.
+ * Manages multi-wallet Stellar connection with localStorage persistence (#368).
  *
- * On mount it reads any previously stored address and re-validates it with
- * Freighter (isConnected + getPublicKey). If Freighter confirms the same
- * address the session is silently restored; if not the stored value is
- * cleared and the user sees the "Connect wallet" button.
- *
- * The address is written to localStorage on connect and removed on disconnect,
- * so it survives page reloads without requiring the user to re-approve.
+ * - Persists both the connected public key and the last-used wallet adapter ID.
+ * - On mount, silently re-validates a previously stored Freighter / extension
+ *   session (defaulting legacy sessions without an adapter key to Freighter).
+ * - Switching wallets cleanly disconnects the prior adapter and clears address
+ *   and network state before connecting the new adapter so no stale state leaks.
  */
-export function useWalletConnection(): WalletState {
+export function useWalletConnection(
+  customAdapters?: readonly WalletAdapter[],
+): WalletState {
+  const adapters = customAdapters ?? getWalletAdapters();
+
   const [status, setStatus] = useState<WalletStatus>("restoring");
   const [address, setAddress] = useState<string | null>(null);
+  const [networkPassphrase, setNetworkPassphrase] = useState<string | null>(null);
+  const [walletId, setWalletId] = useState<WalletId | null>(null);
+  const [adapter, setAdapter] = useState<WalletAdapter | null>(null);
+  const [lastUsedWalletId, setLastUsedWalletId] = useState<WalletId | null>(() =>
+    readStoredWalletId(),
+  );
   const [error, setError] = useState<string | null>(null);
+
+  // Monotonic token to prevent out-of-order async connects/restores from overwriting newer state.
+  const epochRef = useRef(0);
+  const activeAdapterRef = useRef<WalletAdapter | null>(null);
+
+  const findAdapter = useCallback(
+    (id: WalletId): WalletAdapter | undefined => {
+      if (customAdapters) return customAdapters.find((a) => a.id === id);
+      return getWalletAdapter(id);
+    },
+    [customAdapters],
+  );
 
   // ── Restore on mount ──────────────────────────────────────────────────────
   useEffect(() => {
-    const stored = localStorage.getItem(STORAGE_KEY);
+    const myEpoch = ++epochRef.current;
+    const storedAddress = localStorage.getItem(WALLET_ADDRESS_STORAGE_KEY);
+    const storedWalletId = readStoredWalletId();
 
-    if (!stored) {
+    if (!storedAddress) {
       setStatus("disconnected");
       return;
     }
 
-    // Validate the stored address is still live in Freighter
+    // Legacy sessions only persisted mindvault-wallet-address; default to Freighter.
+    const targetId: WalletId = storedWalletId ?? "freighter";
+    const targetAdapter = findAdapter(targetId);
+
+    if (!targetAdapter) {
+      localStorage.removeItem(WALLET_ADDRESS_STORAGE_KEY);
+      setStatus("disconnected");
+      return;
+    }
+
     async function restore() {
       try {
-        const api = window.freighterApi;
-        if (!api) {
-          // Extension not installed — clear stale storage and stay disconnected
-          localStorage.removeItem(STORAGE_KEY);
+        const available = await targetAdapter!.isAvailable();
+        if (epochRef.current !== myEpoch) return;
+        if (!available) {
+          localStorage.removeItem(WALLET_ADDRESS_STORAGE_KEY);
           setStatus("disconnected");
           return;
         }
 
-        const connected = await api.isConnected();
-        if (!connected) {
-          localStorage.removeItem(STORAGE_KEY);
-          setStatus("disconnected");
-          return;
-        }
+        const liveAddress = await targetAdapter!.getPublicKey();
+        if (epochRef.current !== myEpoch) return;
 
-        const liveAddress = await api.getPublicKey();
-        if (liveAddress && liveAddress === stored) {
-          // Same account — restore silently
+        if (liveAddress && liveAddress === storedAddress) {
+          const net = targetAdapter!.getNetworkDetails
+            ? await targetAdapter!.getNetworkDetails().catch(() => null)
+            : null;
+          if (epochRef.current !== myEpoch) return;
+
+          activeAdapterRef.current = targetAdapter!;
+          setActiveWalletAdapter(targetAdapter!);
+          setAdapter(targetAdapter!);
+          setWalletId(targetAdapter!.id);
+          setLastUsedWalletId(targetAdapter!.id);
           setAddress(liveAddress);
+          setNetworkPassphrase(net?.networkPassphrase ?? null);
           setStatus("connected");
         } else {
-          // Different account or empty — clear and let user reconnect
-          localStorage.removeItem(STORAGE_KEY);
+          localStorage.removeItem(WALLET_ADDRESS_STORAGE_KEY);
           setStatus("disconnected");
         }
       } catch {
-        // Any Freighter error → fall back to disconnected, don't crash
-        localStorage.removeItem(STORAGE_KEY);
+        if (epochRef.current !== myEpoch) return;
+        localStorage.removeItem(WALLET_ADDRESS_STORAGE_KEY);
         setStatus("disconnected");
       }
     }
 
-    restore();
-  }, []);
+    void restore();
+  }, [findAdapter]);
 
   // ── Connect ───────────────────────────────────────────────────────────────
-  const connect = useCallback(async () => {
-    setError(null);
+  const connect = useCallback(
+    async (requestedWalletId?: WalletId) => {
+      const myEpoch = ++epochRef.current;
+      const targetId: WalletId = requestedWalletId ?? readStoredWalletId() ?? "freighter";
+      const targetAdapter = findAdapter(targetId);
 
-    const api = window.freighterApi;
-    if (!api) {
-      setError("Freighter wallet not found. Please install the Freighter browser extension.");
-      setStatus("error");
-      return;
-    }
+      // Clear any previous wallet state before attempting a new connection.
+      const prevAdapter = activeAdapterRef.current;
+      if (prevAdapter && prevAdapter.id !== targetId) {
+        try {
+          await prevAdapter.disconnect?.();
+        } catch {
+          // Best-effort disconnect when switching adapters.
+        }
+      }
 
-    try {
-      const connected = await api.isConnected();
-      if (!connected) {
-        setError("Freighter is not connected. Open the extension and unlock your wallet.");
+      activeAdapterRef.current = null;
+      setActiveWalletAdapter(null);
+      setAdapter(null);
+      setWalletId(null);
+      setAddress(null);
+      setNetworkPassphrase(null);
+      setError(null);
+      localStorage.removeItem(WALLET_ADDRESS_STORAGE_KEY);
+
+      if (!targetAdapter) {
+        setError(`Unsupported wallet adapter: ${targetId}`);
         setStatus("error");
         return;
       }
 
-      const publicKey = await api.getPublicKey();
-      if (!publicKey) {
-        setError("Could not retrieve public key from Freighter.");
-        setStatus("error");
-        return;
-      }
+      try {
+        const result = await targetAdapter.connect();
+        if (epochRef.current !== myEpoch) return;
 
-      localStorage.setItem(STORAGE_KEY, publicKey);
-      setAddress(publicKey);
-      setStatus("connected");
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "Failed to connect wallet.";
-      setError(message);
-      setStatus("error");
-    }
-  }, []);
+        let resolvedNetwork = result.networkPassphrase ?? null;
+        if (!resolvedNetwork && targetAdapter.getNetworkDetails) {
+          const details = await targetAdapter.getNetworkDetails().catch(() => null);
+          if (epochRef.current !== myEpoch) return;
+          resolvedNetwork = details?.networkPassphrase ?? null;
+        }
+
+        localStorage.setItem(WALLET_ADDRESS_STORAGE_KEY, result.address);
+        localStorage.setItem(WALLET_ADAPTER_STORAGE_KEY, targetAdapter.id);
+
+        activeAdapterRef.current = targetAdapter;
+        setActiveWalletAdapter(targetAdapter);
+        setAdapter(targetAdapter);
+        setWalletId(targetAdapter.id);
+        setLastUsedWalletId(targetAdapter.id);
+        setAddress(result.address);
+        setNetworkPassphrase(resolvedNetwork);
+        setStatus("connected");
+      } catch (err) {
+        if (epochRef.current !== myEpoch) return;
+        const message = err instanceof Error ? err.message : "Failed to connect wallet.";
+        setError(message);
+        setStatus("error");
+      }
+    },
+    [findAdapter],
+  );
+
+  // ── Switch Wallet ─────────────────────────────────────────────────────────
+  const switchWallet = useCallback(
+    async (nextWalletId: WalletId) => {
+      await connect(nextWalletId);
+    },
+    [connect],
+  );
 
   // ── Disconnect ────────────────────────────────────────────────────────────
   const disconnect = useCallback(() => {
-    localStorage.removeItem(STORAGE_KEY);
+    epochRef.current++;
+    const prevAdapter = activeAdapterRef.current;
+    activeAdapterRef.current = null;
+    setActiveWalletAdapter(null);
+
+    if (prevAdapter?.disconnect) {
+      Promise.resolve(prevAdapter.disconnect()).catch(() => {});
+    }
+
+    localStorage.removeItem(WALLET_ADDRESS_STORAGE_KEY);
+    setAdapter(null);
+    setWalletId(null);
     setAddress(null);
+    setNetworkPassphrase(null);
     setStatus("disconnected");
     setError(null);
   }, []);
 
-  return { status, address, error, connect, disconnect };
+  return {
+    status,
+    address,
+    networkPassphrase,
+    walletId,
+    adapter,
+    adapters,
+    lastUsedWalletId,
+    error,
+    connect,
+    switchWallet,
+    disconnect,
+  };
 }

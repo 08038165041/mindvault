@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { checkNetwork } from "./useNetworkCheck.js";
+import type { WalletAdapter } from "../lib/walletAdapter.js";
 import {
   expectedNetworkPassphrase,
   purchaseResource,
@@ -26,7 +27,10 @@ export interface BuyState {
  *
  * @param address - The connected wallet address, or null when disconnected.
  */
-export function useBuyResource(address: string | null): BuyState {
+export function useBuyResource(
+  address: string | null,
+  adapter?: WalletAdapter | null,
+): BuyState {
   const [status, setStatus] = useState<BuyStatus>("idle");
   const [result, setResult] = useState<PurchaseResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -39,7 +43,7 @@ export function useBuyResource(address: string | null): BuyState {
 
       if (!address) {
         setStatus("error");
-        setError("Connect your Freighter wallet before buying.");
+        setError("Connect your Stellar wallet before buying.");
         return;
       }
 
@@ -51,10 +55,10 @@ export function useBuyResource(address: string | null): BuyState {
       try {
         // Preflight: a wrong active network produces a confusing facilitator
         // rejection mid-flow, so catch it before asking the user to sign.
-        const mismatch = await checkNetwork(expectedNetworkPassphrase());
+        const mismatch = await checkNetwork(expectedNetworkPassphrase(), adapter);
         if (mismatch) throw new PurchaseError(mismatch);
 
-        const purchase = await purchaseResource(accessUrl, address);
+        const purchase = await purchaseResource(accessUrl, address, adapter ?? undefined);
         setResult(purchase);
         setStatus("success");
       } catch (err) {
@@ -64,7 +68,7 @@ export function useBuyResource(address: string | null): BuyState {
         inFlight.current = false;
       }
     },
-    [address],
+    [address, adapter],
   );
 
   const reset = useCallback(() => {

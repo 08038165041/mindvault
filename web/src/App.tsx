@@ -651,6 +651,7 @@ export default function App() {
               recipient={activeModal.resource.walletAddress}
               accessUrl={activeModal.resource.accessUrl}
               walletAddress={wallet.status === "connected" ? wallet.address : null}
+              walletAdapter={wallet.adapter}
               onClose={() => setActiveModal(null)}
               onCopyUrl={handleCopyUrl}
             />
@@ -681,6 +682,7 @@ export default function App() {
             <RegisterModal
               resourceId={activeModal.resource.id}
               apiKey={API_KEY}
+              walletAdapter={wallet.adapter}
               onClose={() => setActiveModal(null)}
               onConfirmed={(txHash) => handleRegistrationConfirmed(activeModal.resource.id, txHash)}
             />

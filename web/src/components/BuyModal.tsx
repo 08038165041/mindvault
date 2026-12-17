@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { useBuyResource } from "../hooks/useBuyResource.js";
+import type { WalletAdapter } from "../lib/walletAdapter.js";
 
 interface BuyModalProps {
   resourceTitle: string;
@@ -8,6 +9,8 @@ interface BuyModalProps {
   accessUrl: string;
   /** Connected wallet address, or null when disconnected. */
   walletAddress: string | null;
+  /** Optional connected wallet adapter (defaults to active adapter / Freighter). */
+  walletAdapter?: WalletAdapter | null;
   onClose: () => void;
   /** Copy-URL fallback so buyers can still pay via another x402 client. */
   onCopyUrl: (url: string) => void;
@@ -25,10 +28,11 @@ export function BuyModal({
   recipient,
   accessUrl,
   walletAddress,
+  walletAdapter,
   onClose,
   onCopyUrl,
 }: BuyModalProps) {
-  const { status, result, error, buy, reset } = useBuyResource(walletAddress);
+  const { status, result, error, buy, reset } = useBuyResource(walletAddress, walletAdapter);
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
@@ -107,7 +111,7 @@ export function BuyModal({
 
             {!walletAddress && (
               <p className="text-sm text-amber-600 dark:text-amber-400">
-                Connect your Freighter wallet to pay, or use Copy URL below.
+                Connect your Stellar wallet to pay, or use Copy URL below.
               </p>
             )}
 
@@ -118,7 +122,7 @@ export function BuyModal({
                 className="flex items-center gap-3 text-sm text-gray-600 dark:text-gray-300"
               >
                 <span className="h-5 w-5 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
-                Approve in Freighter and wait for settlement…
+                Approve in {walletAdapter?.name ?? "your wallet"} and wait for settlement…
               </div>
             ) : (
               <button

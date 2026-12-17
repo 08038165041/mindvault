@@ -41,7 +41,7 @@ describe("BuyModal", () => {
     expect(screen.getByText("Premium Dataset")).toBeInTheDocument();
     expect(screen.getByText("1.50 USDC")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /pay 1\.50 usdc/i })).toBeDisabled();
-    expect(screen.getByText(/connect your freighter wallet/i)).toBeInTheDocument();
+    expect(screen.getByText(/connect your (freighter|stellar) wallet/i)).toBeInTheDocument();
   });
 
   it("starts purchase when wallet is connected and pay is clicked", async () => {
