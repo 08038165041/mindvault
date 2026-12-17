@@ -41,6 +41,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 import { attachCorrelationId, correlationSuffix, withNewCorrelationId } from "./correlation.js";
+import { attachTraceContext, traceSuffix, withTracedSpan } from "./tracing.js";
 import { scopeProgressToRequest } from "./progress.js";
 import { logger } from "./logger.js";
 import { outputValidationErrors, textFallback } from "./toolResult.js";
@@ -177,56 +178,87 @@ export function createMindVaultServer(
         ? scopeProgressToRequest(behaviour.createProgressEmitter(token, extra?.sendNotification))
         : undefined;
 
-    return withNewCorrelationId(async (correlationId) => {
-      try {
-        const text = await behaviour.dispatchTool(name, args, progress?.emit);
-        const structured = behaviour.structuredResult?.(name, text);
-        const outputSchema = behaviour.listTools().find((tool) => tool.name === name)?.outputSchema;
-        const resultContent = structured ?? (outputSchema ? textFallback(text) : undefined);
-        if (outputSchema && resultContent) {
-          const errors = outputValidationErrors(outputSchema as object, resultContent);
-          if (errors.length > 0) {
-            logger.warn("MCP output contract mismatch for %s (%s)", name, errors.join(", "));
-            return attachCorrelationId(
-              {
-                content: [
-                  { type: "text", text: "Internal tool output failed schema validation." },
-                ],
-                isError: true,
-              },
-              correlationId,
+    return withNewCorrelationId(async (correlationId) =>
+      withTracedSpan(
+        {
+          name: `mcp.tool.${name}`,
+          kind: "SERVER",
+          toolName: name,
+          correlationId,
+          root: true,
+          attributes: {
+            "mcp.tool.name": name,
+            "mindvault.correlation_id": correlationId,
+          },
+        },
+        async (traceCtx) => {
+          try {
+            const text = await behaviour.dispatchTool(name, args, progress?.emit);
+            const structured = behaviour.structuredResult?.(name, text);
+            const outputSchema = behaviour
+              .listTools()
+              .find((tool) => tool.name === name)?.outputSchema;
+            const resultContent = structured ?? (outputSchema ? textFallback(text) : undefined);
+            if (outputSchema && resultContent) {
+              const errors = outputValidationErrors(outputSchema as object, resultContent);
+              if (errors.length > 0) {
+                logger.warn("MCP output contract mismatch for %s (%s)", name, errors.join(", "));
+                return attachTraceContext(
+                  attachCorrelationId(
+                    {
+                      content: [
+                        { type: "text", text: "Internal tool output failed schema validation." },
+                      ],
+                      isError: true,
+                    },
+                    correlationId,
+                  ),
+                  traceCtx,
+                );
+              }
+            }
+            return attachTraceContext(
+              attachCorrelationId(
+                {
+                  content: [{ type: "text", text }],
+                  ...(resultContent ? { structuredContent: resultContent } : {}),
+                },
+                correlationId,
+              ),
+              traceCtx,
             );
+          } catch (error) {
+            const message = (behaviour.formatError ?? defaultFormatError)(error);
+            const hasOutputSchema = behaviour
+              .listTools()
+              .some((tool) => tool.name === name && tool.outputSchema !== undefined);
+            const extraContent = hasOutputSchema ? undefined : behaviour.errorContent?.(error);
+            // The ID goes into the error text as well as `_meta`: a failure is the
+            // one case where a human is likely to quote it back.
+            return attachTraceContext(
+              attachCorrelationId(
+                {
+                  content: [
+                    {
+                      type: "text",
+                      text: `Error: ${message}${correlationSuffix(correlationId)}${traceSuffix(traceCtx.traceId)}`,
+                    },
+                  ],
+                  isError: true,
+                  ...(extraContent
+                    ? { structuredContent: { ...extraContent, traceId: traceCtx.traceId } }
+                    : {}),
+                },
+                correlationId,
+              ),
+              traceCtx,
+            );
+          } finally {
+            await progress?.settle();
           }
-        }
-        return attachCorrelationId(
-          {
-            content: [{ type: "text", text }],
-            ...(resultContent ? { structuredContent: resultContent } : {}),
-          },
-          correlationId,
-        );
-      } catch (error) {
-        const message = (behaviour.formatError ?? defaultFormatError)(error);
-        const hasOutputSchema = behaviour
-          .listTools()
-          .some((tool) => tool.name === name && tool.outputSchema !== undefined);
-        const extraContent = hasOutputSchema ? undefined : behaviour.errorContent?.(error);
-        // The ID goes into the error text as well as `_meta`: a failure is the
-        // one case where a human is likely to quote it back.
-        return attachCorrelationId(
-          {
-            content: [
-              { type: "text", text: `Error: ${message}${correlationSuffix(correlationId)}` },
-            ],
-            isError: true,
-            ...(extraContent ? { structuredContent: extraContent } : {}),
-          },
-          correlationId,
-        );
-      } finally {
-        await progress?.settle();
-      }
-    });
+        },
+      ),
+    );
   });
 
   if (behaviour.listPrompts) {
@@ -344,7 +376,6 @@ export async function createAndStart(
 ): Promise<RunningServer> {
   return startServer(createMindVaultServer(behaviour, identity), transport, options);
 }
-
 
 /**
  * Emits a copy-paste client configuration snippet for a detected profile (#179).

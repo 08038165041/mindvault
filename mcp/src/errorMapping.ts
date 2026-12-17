@@ -16,6 +16,7 @@
  */
 
 import { CLOCK_SKEW_WINDOW_MS, isClockSkewRejection } from "./requestSignature.js";
+import { currentTraceId } from "./tracing.js";
 
 /** Which subsystem produced the failure. */
 export type ErrorSource = "api" | "x402" | "horizon" | "soroban" | "registry" | "sponsored";
@@ -62,10 +63,15 @@ export interface TroubleshootingHint {
   summary: string;
   detail: string | null;
   action: string;
+  /** Active W3C trace ID when the failure occurred inside a traced tool call (#433). */
+  traceId?: string;
 }
 
 /** Convert a mapped failure into the stable, machine-readable MCP payload. */
-export function troubleshootingHint(error: MappedError): TroubleshootingHint {
+export function troubleshootingHint(
+  error: MappedError,
+  traceId: string | undefined = currentTraceId(),
+): TroubleshootingHint {
   return {
     schema: "mindvault.troubleshooting/v1",
     source: error.source,
@@ -74,6 +80,7 @@ export function troubleshootingHint(error: MappedError): TroubleshootingHint {
     summary: error.summary,
     detail: error.detail ?? null,
     action: error.action,
+    ...(traceId ? { traceId } : {}),
   };
 }
 
