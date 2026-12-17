@@ -8,6 +8,7 @@ import {
 } from "@mindvault/registry-client";
 import { config } from "../config.js";
 import { getLogger } from "../lib/logger.js";
+import { usdcToStroops as exactUsdcToStroops } from "../utils/usdc.js";
 
 const NETWORK_PASSPHRASE = networkPassphraseForX402(config.NETWORK);
 
@@ -63,7 +64,7 @@ export async function resourceCount(): Promise<number> {
  * Stellar USDC uses 7 decimal places: 1 USDC = 10_000_000 stroops.
  */
 export function usdcToStroops(usdc: string): bigint {
-  return BigInt(Math.round(parseFloat(usdc) * 10_000_000));
+  return exactUsdcToStroops(usdc.trim());
 }
 
 /**

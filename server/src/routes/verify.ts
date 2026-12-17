@@ -7,6 +7,7 @@ import { resources, verifications } from "../db/schema.js";
 import { checkOriginality } from "../services/verificationService.js";
 
 import { config } from "../config.js";
+import { formatStroopsUsdc, usdcToStroops } from "../utils/usdc.js";
 import { getLogger } from "../lib/logger.js";
 import { network, sharedX402ResourceServer } from "../lib/x402.js";
 import { verifyIpRateLimit, verifyWalletRateLimit } from "../middleware/rateLimiters.js";
@@ -132,8 +133,8 @@ router.get("/agent/status", async (_req, res) => {
   const totalVerifications = allVerifications.length;
   const verified = allVerifications.filter((v) => v.isOriginal).length;
   const rejected = allVerifications.filter((v) => !v.isOriginal).length;
-  const pricePerVerification = parseFloat(config.VERIFICATION_PRICE);
-  const totalEarned = totalVerifications * pricePerVerification;
+  const pricePerVerificationStroops = usdcToStroops(config.VERIFICATION_PRICE.trim());
+  const totalEarnedStroops = BigInt(totalVerifications) * pricePerVerificationStroops;
   const avgConfidence =
     totalVerifications > 0
       ? allVerifications.reduce((sum, v) => sum + v.confidence, 0) / totalVerifications
@@ -165,7 +166,8 @@ router.get("/agent/status", async (_req, res) => {
       totalVerifications,
       verified,
       rejected,
-      totalEarned: totalEarned.toFixed(4),
+      totalEarned: formatStroopsUsdc(totalEarnedStroops),
+      totalEarnedStroops: totalEarnedStroops.toString(),
       avgConfidence: avgConfidence.toFixed(2),
     },
     usage: {
