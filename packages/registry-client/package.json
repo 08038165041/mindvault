@@ -3,22 +3,62 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "TypeScript client for the MindVault vault-registry Soroban contract on Stellar.",
-  "main": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/esm/index.js",
+  "types": "./dist/cjs/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
+    },
+    "./networks": {
+      "import": {
+        "types": "./dist/esm/networks.d.ts",
+        "default": "./dist/esm/networks.js"
+      },
+      "require": {
+        "types": "./dist/cjs/networks.d.ts",
+        "default": "./dist/cjs/networks.js"
+      }
+    },
+    "./validate": {
+      "import": {
+        "types": "./dist/esm/validateNetwork.d.ts",
+        "default": "./dist/esm/validateNetwork.js"
+      },
+      "require": {
+        "types": "./dist/cjs/validateNetwork.d.ts",
+        "default": "./dist/cjs/validateNetwork.js"
+      }
+    },
+    "./errors": {
+      "import": {
+        "types": "./dist/esm/errors.d.ts",
+        "default": "./dist/esm/errors.js"
+      },
+      "require": {
+        "types": "./dist/cjs/errors.d.ts",
+        "default": "./dist/cjs/errors.js"
+      }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist",
     "src"
   ],
   "scripts": {
-    "build": "tsc",
-    "clean": "rm -rf dist",
+    "build": "node scripts/build.mjs",
+    "clean": "rm -rf dist .cjs-build-tmp",
+    "check:exports": "node scripts/check-exports.mjs",
     "test": "vitest run"
   },
   "keywords": [
