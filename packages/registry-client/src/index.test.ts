@@ -86,6 +86,23 @@ describe("network defaults", () => {
     });
     expect(issues.some((i) => i.field === "NETWORK")).toBe(true);
   });
+
+  it("rejects corrupted StrKey contract IDs and redacts secret seeds in validateNetworkConfig", () => {
+    const badChecksum = `C${"A".repeat(55)}`;
+    const secretSeed = "SBSUZLBO4XQZBR2DKQTI2SKGG7YGEFEAYLE4NLIQ6GGGMGEUOJWNDXHE";
+    const issues = validateNetworkConfig({
+      stellarNetwork: "testnet",
+      x402Network: "stellar:testnet",
+      sorobanRpcUrl: "https://soroban-testnet.stellar.org",
+      usdcSacContractId: badChecksum,
+      registryContractId: secretSeed,
+    });
+    const usdcIssue = issues.find((i) => i.field === "USDC_CONTRACT_ID");
+    const regIssue = issues.find((i) => i.field === "VAULT_REGISTRY_CONTRACT_ID");
+    expect(usdcIssue?.message).toContain("valid StrKey checksum");
+    expect(regIssue?.message).toContain("[REDACTED]");
+    expect(regIssue?.message).not.toContain(secretSeed);
+  });
 });
 
 describe("generated bindings (drift guard)", () => {

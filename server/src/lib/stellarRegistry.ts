@@ -1,11 +1,10 @@
+import { USDC_DECIMALS, stroopsToUsdc as sharedStroopsToUsdc } from "@mindvault/registry-client";
 import { getResource } from "../services/registryClient.js";
 
 // USDC on Stellar uses 7 decimal places. The on-chain registry stores prices
 // as i128 stroops (price * 10^7); the DB stores them as plain USDC strings
 // (e.g. "0.50"). To compare safely we normalize both sides to the same fixed
 // 7-decimal string without going through floating point.
-const USDC_DECIMALS = 7;
-const STROOPS_PER_USDC = 10n ** BigInt(USDC_DECIMALS);
 
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
 
@@ -52,12 +51,7 @@ export function createCache(): PriceCache {
 const defaultCache = createCache();
 
 export function stroopsToUsdc(stroops: bigint): string {
-  const negative = stroops < 0n;
-  const abs = negative ? -stroops : stroops;
-  const whole = abs / STROOPS_PER_USDC;
-  const frac = abs % STROOPS_PER_USDC;
-  const fracStr = frac.toString().padStart(USDC_DECIMALS, "0");
-  return `${negative ? "-" : ""}${whole}.${fracStr}`;
+  return sharedStroopsToUsdc(stroops, { allowNegative: true, trimTrailingZeros: false });
 }
 
 export function normalizeUsdcPrice(price: string): string {

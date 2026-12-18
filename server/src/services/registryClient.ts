@@ -4,6 +4,7 @@ import {
   Errors,
   listResources,
   networkPassphraseForX402,
+  usdcToStroops,
   type Resource,
 } from "@mindvault/registry-client";
 import { config } from "../config.js";
@@ -20,7 +21,7 @@ export const registryClient = new Client({
   publicKey: keypair.publicKey(),
 });
 
-export { NETWORK_PASSPHRASE, keypair as registryKeypair };
+export { NETWORK_PASSPHRASE, keypair as registryKeypair, usdcToStroops };
 export type { Resource };
 
 /**
@@ -56,14 +57,6 @@ export async function getResourcePage(start: number, limit: number): Promise<Res
 export async function resourceCount(): Promise<number> {
   const tx = await registryClient.count();
   return Number(tx.result);
-}
-
-/**
- * Convert a USDC decimal string (e.g. "0.50") to i128 stroops.
- * Stellar USDC uses 7 decimal places: 1 USDC = 10_000_000 stroops.
- */
-export function usdcToStroops(usdc: string): bigint {
-  return BigInt(Math.round(parseFloat(usdc) * 10_000_000));
 }
 
 /**
