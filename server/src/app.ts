@@ -1,7 +1,7 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import compression from "compression";
 import { config } from "./config.js";
-import { corsMiddleware } from "./cors.js";
+import { CorsOriginError, corsMiddleware } from "./cors.js";
 import { securityHeaders } from "./middleware/security.js";
 import { getLogger } from "./lib/logger.js";
 import { requestContextMiddleware } from "./middleware/requestContext.js";
@@ -62,6 +62,10 @@ export function createApp(): Express {
 
   // Global error handler
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof CorsOriginError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     getLogger().error({ err, event: "unhandled_error" }, "unhandled error");
     captureServerException(err);
     res.status(500).json({ error: "Internal server error" });
