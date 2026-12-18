@@ -20,19 +20,22 @@ concurrency:
   group: deploy-${{ github.event.inputs.environment || 'production' }}
   cancel-in-progress: false
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   build:
     name: Build server and web
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
           cache: "pnpm"
@@ -50,7 +53,7 @@ jobs:
         run: pnpm --filter @mindvault/web build
 
       - name: Upload server artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server-dist
           path: |
@@ -60,7 +63,7 @@ jobs:
           retention-days: 7
 
       - name: Upload web artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-dist
           path: web/dist
@@ -70,14 +73,16 @@ jobs:
     name: Deploy server
     needs: build
     runs-on: ubuntu-latest
+    permissions: {}
     environment: ${{ github.event.inputs.environment || 'production' }}
     steps:
       - name: Trigger server deploy
         env:
           DEPLOY_HOOK: ${{ secrets.SERVER_DEPLOY_HOOK }}
+          DEPLOY_ENV: ${{ github.event.inputs.environment || 'production' }}
         run: |
           if [ -z "$DEPLOY_HOOK" ]; then
-            echo "::error::SERVER_DEPLOY_HOOK secret is not set in the ${{ github.event.inputs.environment || 'production' }} environment."
+            echo "::error::SERVER_DEPLOY_HOOK secret is not set in the ${DEPLOY_ENV} environment."
             exit 1
           fi
           echo "Triggering server deployment…"
@@ -94,9 +99,10 @@ jobs:
     name: Deploy web
     needs: build
     runs-on: ubuntu-latest
+    permissions: {}
     environment: ${{ github.event.inputs.environment || 'production' }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: web-dist
           path: web/dist
@@ -104,9 +110,10 @@ jobs:
       - name: Trigger web deploy
         env:
           DEPLOY_HOOK: ${{ secrets.WEB_DEPLOY_HOOK }}
+          DEPLOY_ENV: ${{ github.event.inputs.environment || 'production' }}
         run: |
           if [ -z "$DEPLOY_HOOK" ]; then
-            echo "::error::WEB_DEPLOY_HOOK secret is not set in the ${{ github.event.inputs.environment || 'production' }} environment."
+            echo "::error::WEB_DEPLOY_HOOK secret is not set in the ${DEPLOY_ENV} environment."
             exit 1
           fi
           echo "Triggering web deployment…"
@@ -123,6 +130,7 @@ jobs:
     name: Post-deploy smoke check
     needs: [deploy-server, deploy-web]
     runs-on: ubuntu-latest
+    permissions: {}
     environment: ${{ github.event.inputs.environment || 'production' }}
     steps:
       - name: Wait for services to settle

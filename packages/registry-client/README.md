@@ -98,19 +98,46 @@ if (!check.ok) {
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Client & Helpers**    | `Client`, `VaultRegistryClient`, `createRegistryClient`, `getAttestationHash`, `listResources`, `type RegistryClientOptions`, `type AttestationHashOptions`                                                                                                                                                                                                                                        |
 | **Network Presets**     | `networks`, `getNetworkPreset`, `parseStellarNetwork`, `resolveStellarNetwork`, `type NetworkPreset`, `type StellarDeploymentNetwork`, `type ExplorerNetwork`                                                                                                                                                                                                                                      |
-| **Network Validation**  | `X402_NETWORK_IDS`, `normalizeX402Network`, `inferNetworkFromX402`, `inferNetworkFromRpcUrl`, `inferNetworkFromHorizonUrl`, `networkPassphraseForX402`, `validateNetworkConfig`, `applyNetworkEnvDefaults`, `type NetworkConfigInput`, `type NetworkValidationIssue`                                                                                                                               |
+| **Network Validation**  | `X402_NETWORK_IDS`, `normalizeX402Network`, `inferNetworkFromX402`, `inferNetworkFromRpcUrl`, `inferNetworkFromHorizonUrl`, `networkPassphraseForX402`, `validateNetworkConfig`, `verifyRpcMatchesNetwork`, `applyNetworkEnvDefaults`, `type NetworkConfigInput`, `type NetworkValidationIssue`, `type VerifyRpcNetworkOptions`, `type RpcNetworkVerificationResult`                               |
 | **Binding Drift Check** | `REGISTRY_CLIENT_VERSION`, `getBindingMethodNames`, `fetchDeployedMethodNames`, `compareMethodSets`, `formatBindingCheck`, `checkContractBindings`, `type BindingComparison`, `type BindingCheckOptions`, `type BindingCheckResult`, `type BindingReportContext`, `type DeployedMethodsQuery`                                                                                                      |
+| **Event & Error Utils** | `SUPPORTED_EVENT_TOPICS`, `decodeContractEvent`, `isUnknownRegistryEvent`, `CONTRACT_ERRORS`, `RegistryContractError`, `parseContractError`, `isRegistryContractError`, plus typed error subclasses & event union types                                                                                                                                                                            |
 | **Generated Bindings**  | `Errors`, `LeaseTier`, `FlagReason`, `AnchorFailureReason`, `type Resource`, `type ResourceState`, `type VerificationStatus`, `type DisputeFlag`, `type CatalogPage`, `type IdPage`, `type IdCursor`, `type Lease`, `type PaymentReceipt`, `type RegistryInfo`, `type ContractVersion`, plus all `@stellar/stellar-sdk` re-exports (`contract`, `rpc`, `Networks`, `Keypair`, `Transaction`, etc.) |
 
 ## Regenerating Bindings
 
-Bindings are produced from the **deployed** contract on testnet (or a local WASM build). After a contract ABI change or redeploy, run from the repo root:
+Bindings are produced deterministically by `scripts/generate-bindings.mjs` and written to `src/generated/index.ts`. Every generated file starts with a metadata header recording the contract crate version, resource schema version, and SHA-256 ABI hash, followed by Prettier-formatted TypeScript (`prettier.config.js`).
+
+From the repo root, regenerate from the **deployed** contract on testnet:
 
 ```bash
 pnpm contract:bindings
 ```
 
-This writes fresh code into `src/generated/index.ts`. Commit the updated file so all workspace packages stay aligned. See [`docs/registry-client-bindings.md`](../../docs/registry-client-bindings.md) for local WASM options.
+Or generate directly from a locally built contract WASM (preferred when modifying `contract/contracts/vault-registry`):
+
+```bash
+CONTRACT_WASM=contract/target/wasm32v1-none/release/vault_registry.wasm pnpm contract:bindings
+```
+
+Verify zero drift against the committed bindings (exits non-zero if formatting or the contract ABI changed):
+
+```bash
+pnpm contract:bindings:check
+```
+
+To verify formatting and ABI-hash integrity offline without invoking the Stellar CLI:
+
+```bash
+node scripts/generate-bindings.mjs --check --input packages/registry-client/src/generated/index.ts
+```
+
+Never hand-edit `src/generated/index.ts`; always re-run `pnpm contract:bindings` and commit the resulting diff. See [`docs/registry-client-bindings.md`](../../docs/registry-client-bindings.md) for local WASM options.
+
+## Why a separate package?
+
+- **Single source of truth** for the on-chain interface — every consumer pins the same generated types.
+- **Decoupling** — replacing the bindings or upgrading the contract doesn't ripple through every consumer's import paths.
+- **Future-proofing** — additional contracts (escrow, categories, etc.) can each get a sibling package under `packages/` without bloating any single consumer.
 
 ## Build
 

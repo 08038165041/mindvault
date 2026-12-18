@@ -10,13 +10,6 @@
   "types": "./dist/cjs/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    },
-    "./events": {
-      "types": "./dist/events.d.ts",
-      "import": "./dist/events.js"
-    }
       "import": {
         "types": "./dist/esm/index.d.ts",
         "default": "./dist/esm/index.js"
@@ -24,6 +17,16 @@
       "require": {
         "types": "./dist/cjs/index.d.ts",
         "default": "./dist/cjs/index.js"
+      }
+    },
+    "./events": {
+      "import": {
+        "types": "./dist/esm/events.d.ts",
+        "default": "./dist/esm/events.js"
+      },
+      "require": {
+        "types": "./dist/cjs/events.d.ts",
+        "default": "./dist/cjs/events.js"
       }
     },
     "./networks": {
@@ -81,6 +84,7 @@
   },
   "devDependencies": {
     "@types/node": "^25.9.9",
+    "@vitest/coverage-v8": "^4.1.12",
     "typescript": "^6.0.2",
     "vitest": "^4.1.12"
   }

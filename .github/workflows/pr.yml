@@ -5,19 +5,23 @@ on:
     branches:
       - main
       - master
+concurrency:
+  group: pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
-permissions:
-  contents: read
-  pull-requests: read
+permissions: {}
 
 jobs:
   pr-hygiene:
     name: PR hygiene (lockfiles, commits, OpenAPI, markdown)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Enforce single package manager (reject package-lock.json / yarn.lock changes)
         env:
@@ -30,9 +34,9 @@ jobs:
             exit 1
           fi
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
           cache: "pnpm"
@@ -68,90 +72,202 @@ jobs:
             echo "No changed Markdown files to format-check."
           fi
 
-  workflow-lint:
-    name: Lint GitHub workflows
+  affected:
+    name: Detect affected packages
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: actionlint
-      - name: Run actionlint
-        run: actionlint
-
-  changes:
-    name: Detect changed workspaces
-    runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
-      node: ${{ steps.filter.outputs.node }}
-      contract: ${{ steps.filter.outputs.contract }}
+      registry_client: ${{ steps.detect.outputs.registry_client }}
+      server: ${{ steps.detect.outputs.server }}
+      web: ${{ steps.detect.outputs.web }}
+      mcp: ${{ steps.detect.outputs.mcp }}
+      contract: ${{ steps.detect.outputs.contract }}
+      matrix: ${{ steps.detect.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - id: filter
+          persist-credentials: false
+
+      - id: detect
+        name: Compute affected workspace packages
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
-          CHANGED=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
-          if echo "$CHANGED" | grep -qE '^(server|web|packages|mcp|scripts|tests)/|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.eslintrc\.cjs|\.prettierrc|prettier\.config\.js|\.github/workflows/pr\.yml)$'; then
-            echo "node=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "node=false" >> "$GITHUB_OUTPUT"
-          fi
-          if echo "$CHANGED" | grep -qE '^contract/|^\.github/workflows/pr\.yml$'; then
-            echo "contract=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "contract=false" >> "$GITHUB_OUTPUT"
-          fi
+          node scripts/affected-packages.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
 
-  node-ci:
-    name: Typecheck, build, lint, and tests
-    needs: changes
-    if: needs.changes.outputs.node == 'true'
+  lint-format:
+    name: Lint, formatting, and static checks
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec eslint "server/src/**/*.{ts,tsx}" "web/src/**/*.{ts,tsx}" "packages/**/*.{ts,tsx}" "mcp/src/**/*.{ts,tsx}"
+      - run: pnpm exec eslint "server/src/**/*.{ts,tsx}" "web/src/**/*.{ts,tsx}" "packages/**/*.{ts,tsx}" "mcp/src/**/*.{ts,tsx}" "tests/**/*.{ts,tsx}"
       - run: pnpm exec prettier --check "server/**/*.{ts,tsx,js,json,md}" "web/**/*.{ts,tsx,js,json,md}" "packages/**/*.{ts,tsx,js,json,md}" "mcp/**/*.{ts,tsx,js,json,md}"
+      - run: pnpm run build:registry-client
+      - run: pnpm --filter @mindvault/mcp check-tool-docs
+      - name: Verify generated bindings formatting and ABI hash
+        run: node scripts/generate-bindings.mjs --check --input packages/registry-client/src/generated/index.ts
+      - name: Run repository script tests
+        run: pnpm run test:scripts
+      - name: Lint GitHub Actions workflows
+        run: |
+          ACTIONLINT_VERSION="1.7.12"
+          ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          curl -fsSL -o /tmp/actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  /tmp/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/actionlint.tar.gz -C /tmp actionlint
+          /tmp/actionlint -color
+
+  test-registry-client:
+    name: Test @mindvault/registry-client
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:registry-client
+      - name: Run unit tests with coverage
+        run: pnpm --filter @mindvault/registry-client exec vitest run --coverage
+      - name: Publish coverage summary
+        run: |
+          node scripts/coverage-summary.mjs \
+            --package @mindvault/registry-client \
+            --file packages/registry-client/coverage/coverage-summary.json \
+            --min-lines 65 \
+            --min-statements 65 \
+            --min-functions 60 \
+            --min-branches 55
+
+  test-server:
+    name: Test @mindvault/server
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
       - run: pnpm run build:registry-client
       - run: pnpm --filter @mindvault/server typecheck
       - run: pnpm --filter @mindvault/server build
+      - name: Run unit tests with coverage
+        run: pnpm --filter @mindvault/server exec vitest run --coverage
+      - name: Publish coverage summary
+        run: |
+          node scripts/coverage-summary.mjs \
+            --package @mindvault/server \
+            --file server/coverage/coverage-summary.json \
+            --min-lines 25 \
+            --min-statements 25 \
+            --min-functions 20 \
+            --min-branches 15
+
+  test-web:
+    name: Test @mindvault/web
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:registry-client
       - run: pnpm --filter @mindvault/web build
+      - name: Run unit tests with coverage
+        run: pnpm --filter @mindvault/web exec vitest run --coverage
+      - name: Publish coverage summary
+        run: |
+          node scripts/coverage-summary.mjs \
+            --package @mindvault/web \
+            --file web/coverage/coverage-summary.json \
+            --min-lines 15 \
+            --min-statements 15 \
+            --min-functions 10 \
+            --min-branches 10
+
+  test-mcp:
+    name: Test @mindvault/mcp
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:registry-client
       # Build the MCP server, then start it the way an agent client does
       # (node dist/index.js over stdio) and drive fixture-backed tool calls.
-      # Catches an install that compiles and packs but cannot boot or serve —
-      # the unit suites never start the process, so nothing else would.
       - run: pnpm --filter @mindvault/mcp build
-      # The tool reference and summary are generated from mcp/src/tools.ts; a
-      # tool change without a regenerate leaves docs that describe the wrong
-      # surface. Fails when either committed file differs from what the
-      # generator writes (after the same prettier pass the commit hook runs).
-      - run: pnpm --filter @mindvault/mcp check-tool-docs
       - run: pnpm --filter @mindvault/mcp smoke:install
-      - run: node --test scripts/*.test.mjs
       - run: pnpm --filter @mindvault/mcp test:stdio
-      - run: pnpm test
+      - name: Run unit tests with coverage
+        run: pnpm --filter @mindvault/mcp exec vitest run --coverage
+      - run: pnpm run test:catalog-parity
+      - name: Publish coverage summary
+        run: |
+          node scripts/coverage-summary.mjs \
+            --package @mindvault/mcp \
+            --file mcp/coverage/coverage-summary.json \
+            --min-lines 35 \
+            --min-statements 35 \
+            --min-functions 30 \
+            --min-branches 25
 
   contract-ci:
     name: Contract formatting, lint, and tests
-    needs: [changes, node-ci]
-    if: ${{ !cancelled() && needs.changes.outputs.contract == 'true' && (needs.node-ci.result == 'success' || needs.node-ci.result == 'skipped') }}
+    needs: affected
+    if: ${{ !cancelled() && needs.affected.outputs.contract == 'true' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry

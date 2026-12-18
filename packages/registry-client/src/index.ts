@@ -34,9 +34,12 @@ export {
   inferNetworkFromHorizonUrl,
   networkPassphraseForX402,
   validateNetworkConfig,
+  verifyRpcMatchesNetwork,
   applyNetworkEnvDefaults,
   type NetworkConfigInput,
   type NetworkValidationIssue,
+  type VerifyRpcNetworkOptions,
+  type RpcNetworkVerificationResult,
 } from "./validateNetwork.js";
 
 export {
@@ -82,6 +85,8 @@ export {
   type UnknownRegistryEvent,
   type DecodedRegistryEvent,
 } from "./events.js";
+
+export {
   CONTRACT_ERRORS,
   RegistryContractError,
   ContractNotFoundError,
