@@ -20,19 +20,26 @@ concurrency:
   group: deploy-${{ github.event.inputs.environment || 'production' }}
   cancel-in-progress: false
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   build:
     name: Build server and web
     runs-on: ubuntu-latest
+    outputs:
+      server_digest: ${{ steps.digests.outputs.server_digest }}
+      web_digest: ${{ steps.digests.outputs.web_digest }}
+      registry_client_digest: ${{ steps.digests.outputs.registry_client_digest }}
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "20"
           cache: "pnpm"
@@ -49,8 +56,23 @@ jobs:
           VITE_STELLAR_NETWORK: ${{ vars.VITE_STELLAR_NETWORK || 'testnet' }}
         run: pnpm --filter @mindvault/web build
 
+      - name: Compute build artifact digests
+        id: digests
+        run: |
+          SERVER_DIGEST=$(find server/dist -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+          WEB_DIGEST=$(find web/dist -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+          REGISTRY_CLIENT_DIGEST=$(find packages/registry-client/dist -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+          {
+            echo "server_digest=${SERVER_DIGEST}"
+            echo "web_digest=${WEB_DIGEST}"
+            echo "registry_client_digest=${REGISTRY_CLIENT_DIGEST}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Server dist SHA-256: $SERVER_DIGEST"
+          echo "Web dist SHA-256: $WEB_DIGEST"
+          echo "Registry client dist SHA-256: $REGISTRY_CLIENT_DIGEST"
+
       - name: Upload server artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server-dist
           path: |
@@ -60,24 +82,140 @@ jobs:
           retention-days: 7
 
       - name: Upload web artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-dist
           path: web/dist
           retention-days: 7
 
-  deploy-server:
-    name: Deploy server
+  preflight:
+    name: Pre-flight contract bindings and promotion check
     needs: build
     runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'production' }}
+    outputs:
+      contract_id: ${{ steps.bindings.outputs.contract_id }}
+      preflight_status: ${{ steps.bindings.outputs.preflight_status }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          cache: "pnpm"
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm run build:registry-client
+
+      - name: Verify staging promotion gate (when promoting to production)
+        env:
+          TARGET_ENV: ${{ github.event.inputs.environment || 'production' }}
+          STAGING_SERVER_URL: ${{ vars.STAGING_SERVER_URL }}
+        run: |
+          if [ "$TARGET_ENV" != "production" ] || [ -z "$STAGING_SERVER_URL" ]; then
+            echo "Staging promotion URL check skipped (target=$TARGET_ENV)."
+            exit 0
+          fi
+
+          BASE="${STAGING_SERVER_URL%/}"
+          echo "Verifying staging endpoints at $BASE before promoting to production…"
+
+          HEALTH_CODE=$(curl -s -o /tmp/staging-health.json -w "%{http_code}" --max-time 15 "$BASE/health" || echo "000")
+          if [ "$HEALTH_CODE" != "200" ]; then
+            echo "::error::Staging /health failed with HTTP $HEALTH_CODE; blocking production promotion."
+            cat /tmp/staging-health.json 2>/dev/null || true
+            exit 1
+          fi
+
+          READY_CODE=$(curl -s -o /tmp/staging-ready.json -w "%{http_code}" --max-time 15 "$BASE/health/ready" || echo "000")
+          if [ "$READY_CODE" = "404" ]; then
+            READY_CODE=$(curl -s -o /tmp/staging-ready.json -w "%{http_code}" --max-time 15 "$BASE/ready" || echo "000")
+          fi
+          if [ "$READY_CODE" != "200" ]; then
+            echo "::error::Staging readiness endpoint (/health/ready or /ready) failed with HTTP $READY_CODE; blocking production promotion."
+            cat /tmp/staging-ready.json 2>/dev/null || true
+            exit 1
+          fi
+
+          REG_CODE=$(curl -s -o /tmp/staging-registry.json -w "%{http_code}" --max-time 15 "$BASE/registry/status" || echo "000")
+          if [ "$REG_CODE" != "200" ]; then
+            echo "::error::Staging /registry/status failed with HTTP $REG_CODE; blocking production promotion."
+            cat /tmp/staging-registry.json 2>/dev/null || true
+            exit 1
+          fi
+          echo "Staging endpoints healthy."
+
+      - name: Verify contract bindings against target contract ID
+        id: bindings
+        env:
+          TARGET_ENV: ${{ github.event.inputs.environment || 'production' }}
+          STELLAR_NETWORK: ${{ vars.STELLAR_NETWORK || vars.VITE_STELLAR_NETWORK || 'testnet' }}
+          VAULT_REGISTRY_CONTRACT_ID: ${{ vars.VAULT_REGISTRY_CONTRACT_ID }}
+          SOROBAN_RPC_URL: ${{ vars.SOROBAN_RPC_URL }}
+        run: |
+          node --input-type=module - <<'EOF'
+          import { appendFileSync } from "node:fs";
+          import {
+            checkContractBindings,
+            getNetworkPreset,
+            resolveStellarNetwork,
+          } from "./packages/registry-client/dist/index.js";
+
+          const stellarNetwork = resolveStellarNetwork(process.env.STELLAR_NETWORK);
+          const preset = getNetworkPreset(stellarNetwork);
+          const contractId =
+            process.env.VAULT_REGISTRY_CONTRACT_ID?.trim() || preset.defaultRegistryContractId;
+          const rpcUrl = process.env.SOROBAN_RPC_URL?.trim() || preset.sorobanRpcUrl;
+
+          if (!contractId) {
+            console.error(
+              `::error::VAULT_REGISTRY_CONTRACT_ID is required for ${stellarNetwork} (${process.env.TARGET_ENV}) pre-flight verification.`,
+            );
+            process.exit(1);
+          }
+
+          const result = await checkContractBindings({
+            contractId,
+            rpcUrl,
+            networkPassphrase: preset.networkPassphrase,
+            network: stellarNetwork,
+          });
+
+          console.log(result.message);
+          if (process.env.GITHUB_OUTPUT) {
+            appendFileSync(process.env.GITHUB_OUTPUT, `contract_id=${contractId}\n`);
+            appendFileSync(process.env.GITHUB_OUTPUT, `preflight_status=${result.status}\n`);
+          }
+
+          if (!result.ok) {
+            console.error(
+              `::error::Pre-flight checkContractBindings failed with status '${result.status}' for contract ${contractId}.`,
+            );
+            process.exit(1);
+          }
+          EOF
+
+  deploy-server:
+    name: Deploy server
+    needs: [build, preflight]
+    runs-on: ubuntu-latest
+    permissions: {}
     environment: ${{ github.event.inputs.environment || 'production' }}
     steps:
       - name: Trigger server deploy
         env:
           DEPLOY_HOOK: ${{ secrets.SERVER_DEPLOY_HOOK }}
+          TARGET_ENV: ${{ github.event.inputs.environment || 'production' }}
         run: |
           if [ -z "$DEPLOY_HOOK" ]; then
-            echo "::error::SERVER_DEPLOY_HOOK secret is not set in the ${{ github.event.inputs.environment || 'production' }} environment."
+            echo "::error::SERVER_DEPLOY_HOOK secret is not set in the $TARGET_ENV environment."
+          DEPLOY_ENV: ${{ github.event.inputs.environment || 'production' }}
+        run: |
+          if [ -z "$DEPLOY_HOOK" ]; then
+            echo "::error::SERVER_DEPLOY_HOOK secret is not set in the ${DEPLOY_ENV} environment."
             exit 1
           fi
           echo "Triggering server deployment…"
@@ -92,11 +230,12 @@ jobs:
 
   deploy-web:
     name: Deploy web
-    needs: build
+    needs: [build, preflight]
     runs-on: ubuntu-latest
+    permissions: {}
     environment: ${{ github.event.inputs.environment || 'production' }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: web-dist
           path: web/dist
@@ -104,9 +243,14 @@ jobs:
       - name: Trigger web deploy
         env:
           DEPLOY_HOOK: ${{ secrets.WEB_DEPLOY_HOOK }}
+          TARGET_ENV: ${{ github.event.inputs.environment || 'production' }}
         run: |
           if [ -z "$DEPLOY_HOOK" ]; then
-            echo "::error::WEB_DEPLOY_HOOK secret is not set in the ${{ github.event.inputs.environment || 'production' }} environment."
+            echo "::error::WEB_DEPLOY_HOOK secret is not set in the $TARGET_ENV environment."
+          DEPLOY_ENV: ${{ github.event.inputs.environment || 'production' }}
+        run: |
+          if [ -z "$DEPLOY_HOOK" ]; then
+            echo "::error::WEB_DEPLOY_HOOK secret is not set in the ${DEPLOY_ENV} environment."
             exit 1
           fi
           echo "Triggering web deployment…"
@@ -119,16 +263,34 @@ jobs:
           fi
           echo "Web deploy triggered (HTTP $HTTP_STATUS)."
 
-  smoke-test:
-    name: Post-deploy smoke check
-    needs: [deploy-server, deploy-web]
+  smoke-verify:
+    name: Post-deploy smoke verification
+    needs: [build, preflight, deploy-server, deploy-web]
     runs-on: ubuntu-latest
+    permissions: {}
     environment: ${{ github.event.inputs.environment || 'production' }}
+    outputs:
+      live_contract_id: ${{ steps.registry_status.outputs.live_contract_id }}
+      live_network: ${{ steps.registry_status.outputs.live_network }}
+      verification_status: ${{ steps.bindings_post.outputs.verification_status }}
     steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          cache: "pnpm"
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm run build:registry-client
+
       - name: Wait for services to settle
         run: sleep 30
 
-      - name: Check server liveness
+      - name: Verify /health liveness with bounded retries
         env:
           SERVER_URL: ${{ vars.SERVER_URL }}
         run: |
@@ -136,20 +298,80 @@ jobs:
             echo "::error::SERVER_URL variable is not set in the environment."
             exit 1
           fi
-          echo "Smoke testing $SERVER_URL/health"
-          for attempt in 1 2 3 4 5; do
+          BASE="${SERVER_URL%/}"
+          echo "Polling $BASE/health"
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
             HTTP_STATUS=$(curl -s -o /tmp/health.json -w "%{http_code}" \
-              --max-time 15 "$SERVER_URL/health")
-            if [ "$HTTP_STATUS" = "200" ]; then
+              --max-time 15 "$BASE/health" || echo "000")
+            if [ "$HTTP_STATUS" = "200" ] && node -e 'const d = JSON.parse(require("fs").readFileSync("/tmp/health.json", "utf8")); if (d.status !== "ok") process.exit(1);' 2>/dev/null; then
               cat /tmp/health.json
-              echo "Health check passed on attempt $attempt."
+              echo "Liveness check (/health) passed on attempt $attempt."
               exit 0
             fi
-            echo "Attempt $attempt: HTTP $HTTP_STATUS — retrying in 15s…"
+            echo "Attempt $attempt/10 (/health): HTTP $HTTP_STATUS — retrying in 15s…"
             sleep 15
           done
-          echo "::error::Smoke check failed: $SERVER_URL/health did not return 200"
+          echo "::error::Smoke check failed: $BASE/health did not return healthy 200 response"
           cat /tmp/health.json 2>/dev/null || true
+          exit 1
+
+      - name: Verify /ready (/health/ready) readiness with bounded retries
+        env:
+          SERVER_URL: ${{ vars.SERVER_URL }}
+        run: |
+          BASE="${SERVER_URL%/}"
+          echo "Polling $BASE/health/ready (fallback: /ready)"
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            HTTP_STATUS=$(curl -s -o /tmp/ready.json -w "%{http_code}" \
+              --max-time 15 "$BASE/health/ready" || echo "000")
+            if [ "$HTTP_STATUS" = "404" ]; then
+              HTTP_STATUS=$(curl -s -o /tmp/ready.json -w "%{http_code}" \
+                --max-time 15 "$BASE/ready" || echo "000")
+            fi
+            if [ "$HTTP_STATUS" = "200" ] && node -e 'const d = JSON.parse(require("fs").readFileSync("/tmp/ready.json", "utf8")); if (d.status !== "ok") process.exit(1);' 2>/dev/null; then
+              cat /tmp/ready.json
+              echo "Readiness check passed on attempt $attempt."
+              exit 0
+            fi
+            echo "Attempt $attempt/10 (/ready): HTTP $HTTP_STATUS — retrying in 15s…"
+            sleep 15
+          done
+          echo "::error::Readiness check failed: $BASE/health/ready (and /ready) did not report status=ok"
+          cat /tmp/ready.json 2>/dev/null || true
+          exit 1
+
+      - name: Verify /registry/status with bounded retries
+        id: registry_status
+        env:
+          SERVER_URL: ${{ vars.SERVER_URL }}
+        run: |
+          BASE="${SERVER_URL%/}"
+          echo "Polling $BASE/registry/status"
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            HTTP_STATUS=$(curl -s -o /tmp/registry-status.json -w "%{http_code}" \
+              --max-time 15 "$BASE/registry/status" || echo "000")
+            if [ "$HTTP_STATUS" = "200" ] && node -e '
+              const fs = require("fs");
+              const d = JSON.parse(fs.readFileSync("/tmp/registry-status.json", "utf8"));
+              if (typeof d.contractId !== "string" || !d.contractId || typeof d.network !== "string" || typeof d.resourceCount !== "number") {
+                process.exit(1);
+              }
+            ' 2>/dev/null; then
+              cat /tmp/registry-status.json
+              LIVE_CONTRACT_ID=$(node -e 'const d = JSON.parse(require("fs").readFileSync("/tmp/registry-status.json", "utf8")); process.stdout.write(d.contractId);')
+              LIVE_NETWORK=$(node -e 'const d = JSON.parse(require("fs").readFileSync("/tmp/registry-status.json", "utf8")); process.stdout.write(d.network);')
+              {
+                echo "live_contract_id=${LIVE_CONTRACT_ID}"
+                echo "live_network=${LIVE_NETWORK}"
+              } >> "$GITHUB_OUTPUT"
+              echo "Registry status check passed on attempt $attempt (contractId=$LIVE_CONTRACT_ID, network=$LIVE_NETWORK)."
+              exit 0
+            fi
+            echo "Attempt $attempt/10 (/registry/status): HTTP $HTTP_STATUS — retrying in 15s…"
+            sleep 15
+          done
+          echo "::error::Registry status check failed: $BASE/registry/status did not return valid contract metadata"
+          cat /tmp/registry-status.json 2>/dev/null || true
           exit 1
 
       - name: Check web availability
@@ -161,9 +383,223 @@ jobs:
             exit 0
           fi
           echo "Smoke testing $WEB_URL"
-          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "$WEB_URL")
-          if [ "$HTTP_STATUS" -lt 200 ] || [ "$HTTP_STATUS" -ge 400 ]; then
-            echo "::error::Web smoke check failed: HTTP $HTTP_STATUS"
-            exit 1
+          for attempt in 1 2 3 4 5; do
+            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "$WEB_URL" || echo "000")
+            if [ "$HTTP_STATUS" -ge 200 ] && [ "$HTTP_STATUS" -lt 400 ]; then
+              echo "Web smoke check passed on attempt $attempt (HTTP $HTTP_STATUS)."
+              exit 0
+            fi
+            echo "Attempt $attempt/5 ($WEB_URL): HTTP $HTTP_STATUS — retrying in 10s…"
+            sleep 10
+          done
+          echo "::error::Web smoke check failed: HTTP $HTTP_STATUS"
+          exit 1
+
+      - name: Run post-deploy checkContractBindings against live deployed contract
+        id: bindings_post
+        env:
+          LIVE_CONTRACT_ID: ${{ steps.registry_status.outputs.live_contract_id }}
+          LIVE_NETWORK: ${{ steps.registry_status.outputs.live_network }}
+          FALLBACK_CONTRACT_ID: ${{ vars.VAULT_REGISTRY_CONTRACT_ID }}
+          STELLAR_NETWORK: ${{ vars.STELLAR_NETWORK || vars.VITE_STELLAR_NETWORK || 'testnet' }}
+          SOROBAN_RPC_URL: ${{ vars.SOROBAN_RPC_URL }}
+        run: |
+          node --input-type=module - <<'EOF'
+          import { appendFileSync } from "node:fs";
+          import {
+            checkContractBindings,
+            getNetworkPreset,
+            resolveStellarNetwork,
+          } from "./packages/registry-client/dist/index.js";
+
+          const stellarNetwork = resolveStellarNetwork(
+            process.env.LIVE_NETWORK || process.env.STELLAR_NETWORK,
+          );
+          const preset = getNetworkPreset(stellarNetwork);
+          const contractId =
+            process.env.LIVE_CONTRACT_ID?.trim() ||
+            process.env.FALLBACK_CONTRACT_ID?.trim() ||
+            preset.defaultRegistryContractId;
+          const rpcUrl = process.env.SOROBAN_RPC_URL?.trim() || preset.sorobanRpcUrl;
+
+          if (!contractId) {
+            console.error("::error::No contractId available for post-deploy binding check.");
+            process.exit(1);
+          }
+
+          const result = await checkContractBindings({
+            contractId,
+            rpcUrl,
+            networkPassphrase: preset.networkPassphrase,
+            network: stellarNetwork,
+          });
+
+          console.log(result.message);
+          if (process.env.GITHUB_OUTPUT) {
+            appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              `verification_status=${result.ok ? "passed" : result.status}\n`,
+            );
+          }
+
+          if (!result.ok) {
+            console.error(
+              `::error::Post-deploy binding compatibility check failed (${result.status}) for ${contractId}.`,
+            );
+            process.exit(1);
+          }
+          EOF
+
+  rollback-guard:
+    name: Automatic rollback guard
+    needs: [build, preflight, deploy-server, deploy-web, smoke-verify]
+    if: ${{ always() && needs.smoke-verify.result == 'failure' && (needs.deploy-server.result == 'success' || needs.deploy-web.result == 'success') }}
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'production' }}
+    outputs:
+      rollback_status: ${{ steps.rollback.outputs.rollback_status }}
+    steps:
+      - name: Trigger automatic rollback hooks on failed verification
+        id: rollback
+        env:
+          TARGET_ENV: ${{ github.event.inputs.environment || 'production' }}
+          COMMIT_SHA: ${{ github.sha }}
+          SERVER_ROLLBACK_HOOK: ${{ secrets.SERVER_ROLLBACK_HOOK }}
+          WEB_ROLLBACK_HOOK: ${{ secrets.WEB_ROLLBACK_HOOK }}
+        run: |
+          PAYLOAD=$(printf '{"environment":"%s","commit_sha":"%s","reason":"post_deploy_smoke_verification_failed"}' "$TARGET_ENV" "$COMMIT_SHA")
+          EXECUTED=0
+          FAILED=0
+
+          if [ -n "$SERVER_ROLLBACK_HOOK" ]; then
+            echo "Triggering server rollback hook for $TARGET_ENV…"
+            STATUS=$(curl -s -o /tmp/server-rollback.txt -w "%{http_code}" \
+              -X POST -H "Content-Type: application/json" -d "$PAYLOAD" "$SERVER_ROLLBACK_HOOK" || echo "000")
+            cat /tmp/server-rollback.txt 2>/dev/null || true
+            if [ "$STATUS" -ge 200 ] && [ "$STATUS" -lt 300 ]; then
+              EXECUTED=$((EXECUTED + 1))
+            else
+              echo "::error::Server rollback hook returned HTTP $STATUS"
+              FAILED=$((FAILED + 1))
+            fi
+          else
+            echo "::warning::SERVER_ROLLBACK_HOOK is not configured for $TARGET_ENV; manual server rollback required."
           fi
-          echo "Web smoke check passed (HTTP $HTTP_STATUS)."
+
+          if [ -n "$WEB_ROLLBACK_HOOK" ]; then
+            echo "Triggering web rollback hook for $TARGET_ENV…"
+            STATUS=$(curl -s -o /tmp/web-rollback.txt -w "%{http_code}" \
+              -X POST -H "Content-Type: application/json" -d "$PAYLOAD" "$WEB_ROLLBACK_HOOK" || echo "000")
+            cat /tmp/web-rollback.txt 2>/dev/null || true
+            if [ "$STATUS" -ge 200 ] && [ "$STATUS" -lt 300 ]; then
+              EXECUTED=$((EXECUTED + 1))
+            else
+              echo "::error::Web rollback hook returned HTTP $STATUS"
+              FAILED=$((FAILED + 1))
+            fi
+          else
+            echo "::warning::WEB_ROLLBACK_HOOK is not configured for $TARGET_ENV; manual web rollback required."
+          fi
+
+          if [ "$FAILED" -gt 0 ]; then
+            ROLLBACK_STATUS="hook_failed"
+            echo "rollback_status=${ROLLBACK_STATUS}" >> "$GITHUB_OUTPUT"
+            exit 1
+          elif [ "$EXECUTED" -gt 0 ]; then
+            ROLLBACK_STATUS="executed"
+          else
+            ROLLBACK_STATUS="manual_required"
+          fi
+          echo "rollback_status=${ROLLBACK_STATUS}" >> "$GITHUB_OUTPUT"
+          echo "::error::Deployment to $TARGET_ENV failed post-deploy smoke/binding verification (rollback_status=$ROLLBACK_STATUS)."
+
+  deployment-summary:
+    name: Emit deployment summary
+    needs: [build, preflight, deploy-server, deploy-web, smoke-verify, rollback-guard]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate structured deployment summary
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          GITHUB_REF_VALUE: ${{ github.ref }}
+          RUN_ID: ${{ github.run_id }}
+          TARGET_ENV: ${{ github.event.inputs.environment || 'production' }}
+          SERVER_DIGEST: ${{ needs.build.outputs.server_digest }}
+          WEB_DIGEST: ${{ needs.build.outputs.web_digest }}
+          REGISTRY_CLIENT_DIGEST: ${{ needs.build.outputs.registry_client_digest }}
+          PREFLIGHT_CONTRACT_ID: ${{ needs.preflight.outputs.contract_id }}
+          LIVE_CONTRACT_ID: ${{ needs.smoke-verify.outputs.live_contract_id }}
+          LIVE_NETWORK: ${{ needs.smoke-verify.outputs.live_network }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          DEPLOY_SERVER_RESULT: ${{ needs.deploy-server.result }}
+          DEPLOY_WEB_RESULT: ${{ needs.deploy-web.result }}
+          SMOKE_VERIFY_RESULT: ${{ needs.smoke-verify.result }}
+          VERIFICATION_STATUS: ${{ needs.smoke-verify.outputs.verification_status }}
+          ROLLBACK_RESULT: ${{ needs.rollback-guard.result }}
+          ROLLBACK_STATUS: ${{ needs.rollback-guard.outputs.rollback_status }}
+        run: |
+          mkdir -p deployment-summary
+          node --input-type=module - <<'EOF'
+          import { writeFileSync } from "node:fs";
+
+          const summary = {
+            commitSha: process.env.COMMIT_SHA,
+            ref: process.env.GITHUB_REF_VALUE,
+            workflowRunId: process.env.RUN_ID,
+            environment: process.env.TARGET_ENV,
+            contractId:
+              process.env.LIVE_CONTRACT_ID || process.env.PREFLIGHT_CONTRACT_ID || null,
+            network: process.env.LIVE_NETWORK || null,
+            artifacts: {
+              serverDistSha256: process.env.SERVER_DIGEST || null,
+              webDistSha256: process.env.WEB_DIGEST || null,
+              registryClientDistSha256: process.env.REGISTRY_CLIENT_DIGEST || null,
+            },
+            verification: {
+              status:
+                process.env.VERIFICATION_STATUS ||
+                (process.env.SMOKE_VERIFY_RESULT === "success" ? "passed" : "failed"),
+              jobs: {
+                build: process.env.BUILD_RESULT,
+                preflight: process.env.PREFLIGHT_RESULT,
+                deployServer: process.env.DEPLOY_SERVER_RESULT,
+                deployWeb: process.env.DEPLOY_WEB_RESULT,
+                smokeVerify: process.env.SMOKE_VERIFY_RESULT,
+                rollbackGuard: process.env.ROLLBACK_RESULT,
+              },
+              rollbackStatus: process.env.ROLLBACK_STATUS || "not_triggered",
+            },
+            generatedAt: new Date().toISOString(),
+          };
+
+          writeFileSync(
+            "deployment-summary/deployment-summary.json",
+            `${JSON.stringify(summary, null, 2)}\n`,
+            "utf8",
+          );
+          EOF
+
+          {
+            echo "## Deployment Summary (\`${TARGET_ENV}\`)"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Commit SHA | \`${COMMIT_SHA}\` |"
+            echo "| Environment | \`${TARGET_ENV}\` |"
+            echo "| Contract ID | \`${LIVE_CONTRACT_ID:-${PREFLIGHT_CONTRACT_ID:-none}}\` |"
+            echo "| Server Dist SHA-256 | \`${SERVER_DIGEST:-n/a}\` |"
+            echo "| Web Dist SHA-256 | \`${WEB_DIGEST:-n/a}\` |"
+            echo "| Registry Client Dist SHA-256 | \`${REGISTRY_CLIENT_DIGEST:-n/a}\` |"
+            echo "| Pre-flight Verification | \`${PREFLIGHT_RESULT}\` |"
+            echo "| Post-deploy Smoke & Bindings | \`${SMOKE_VERIFY_RESULT}\` |"
+            echo "| Rollback Guard | \`${ROLLBACK_STATUS:-not_triggered}\` (\`${ROLLBACK_RESULT}\`) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload deployment summary artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: deployment-summary
+          path: deployment-summary/deployment-summary.json
+          retention-days: 30

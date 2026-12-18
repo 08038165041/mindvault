@@ -4,15 +4,30 @@ on:
   push:
     branches:
       - main
+    tags:
+      - "v*"
 
 permissions:
-  contents: write
+  contents: read
+permissions: {}
 
 jobs:
   release-please:
+    name: Create release PR or GitHub Release
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
-      - uses: google-github-actions/release-please-action@v4
+      - id: release
+        uses: google-github-actions/release-please-action@v4
+    steps:
+      - uses: google-github-actions/release-please-action@e4dc86ba9405554aeba3c6bb2d169500e7d3b4ee # v4.1.1
         with:
           release-type: node
           package-name: mindvault
@@ -22,3 +37,136 @@ jobs:
             web/package.json
             mcp/package.json
             packages/registry-client/package.json
+
+  release:
+    name: Generate SBOMs, attest provenance, and publish release assets
+    needs: release-please
+    if: ${{ always() && (startsWith(github.ref, 'refs/tags/v') || needs.release-please.outputs.release_created == 'true') && needs.release-please.result != 'failure' && needs.release-please.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name || github.ref_name }}
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          cache: "pnpm"
+
+      - name: Install Node workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and pack @mindvault/registry-client and @mindvault/mcp
+        run: |
+          ASSETS_DIR="$(pwd)/release-assets"
+          mkdir -p "$ASSETS_DIR"
+          pnpm run build:registry-client
+          pnpm --filter @mindvault/mcp build
+          pnpm --filter @mindvault/mcp provenance
+          pnpm --filter @mindvault/registry-client pack --pack-destination "$ASSETS_DIR"
+          pnpm --filter @mindvault/mcp pack --pack-destination "$ASSETS_DIR"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,wasm32v1-none
+          components: rust-src
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            contract/target
+          key: ${{ runner.os }}-release-contract-${{ hashFiles('contract/Cargo.toml', 'contract/Cargo.lock', 'contract/contracts/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-release-contract-
+            ${{ runner.os }}-cargo-
+
+      - name: Install Stellar CLI
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/raw/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+
+      - name: Build optimized Soroban contract WASM
+        working-directory: contract
+        run: |
+          stellar contract build --manifest-path Cargo.toml --optimize
+          cp target/wasm32v1-none/release/vault_registry.wasm ../release-assets/vault_registry.wasm
+
+      - name: Generate CycloneDX SBOM for Node workspace packages
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: release-assets/mindvault-node-workspace.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Generate CycloneDX SBOM for Rust contract
+        run: |
+          cargo cyclonedx \
+            --manifest-path contract/contracts/vault-registry/Cargo.toml \
+            --format json \
+            --spec-version 1.5 \
+            --describe crate \
+            --override-filename vault-registry-contract
+          CONTRACT_SBOM=$(find contract/contracts/vault-registry -maxdepth 1 -type f -name "vault-registry-contract*.json" | head -n 1)
+          if [ -z "$CONTRACT_SBOM" ]; then
+            echo "::error::cargo-cyclonedx did not produce a JSON SBOM for vault-registry."
+            exit 1
+          fi
+          cp "$CONTRACT_SBOM" release-assets/vault-registry-contract.cdx.json
+          rm -f "$CONTRACT_SBOM"
+
+      - name: Validate CycloneDX SBOMs and generate SHA-256 manifests
+        run: |
+          node --input-type=module - <<'EOF'
+          import { readFileSync } from "node:fs";
+
+          for (const file of [
+            "release-assets/mindvault-node-workspace.cdx.json",
+            "release-assets/vault-registry-contract.cdx.json",
+          ]) {
+            const sbom = JSON.parse(readFileSync(file, "utf8"));
+            if (sbom.bomFormat !== "CycloneDX" || !Array.isArray(sbom.components)) {
+              throw new Error(`Invalid CycloneDX SBOM generated at ${file}`);
+            }
+            console.log(`${file}: CycloneDX ${sbom.specVersion}, ${sbom.components.length} components`);
+          }
+          EOF
+
+          (
+            cd release-assets
+            sha256sum vault_registry.wasm > vault_registry.wasm.sha256
+            find . -maxdepth 1 -type f ! -name "SHA256SUMS.txt" -printf "%f\n" | sort | xargs sha256sum > SHA256SUMS.txt
+          )
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Attest build provenance for release artifacts
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-assets/*
+
+      - name: Attach CycloneDX SBOMs, WASM, checksums, and packages to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.release-please.outputs.tag_name || github.ref_name }}
+          files: release-assets/*
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          generate_release_notes: ${{ startsWith(github.ref, 'refs/tags/v') }}

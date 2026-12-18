@@ -3,6 +3,7 @@ import {
   text,
   real,
   integer,
+  bigint,
   boolean,
   timestamp,
   pgEnum,
@@ -113,12 +114,18 @@ export const payments = pgTable(
       .references(() => resources.id),
     payerAddress: text("payer_address").notNull(),
     recipientAddress: text("recipient_address").notNull(),
-    amount: text("amount").notNull(), // USDC amount
+    amount: text("amount").notNull(), // Normalized USDC display amount
+    amountStroops: bigint("amount_stroops", { mode: "bigint" }).notNull(), // Exact 7-decimal USDC stroops (#361)
     paidAt: timestamp("paid_at").defaultNow().notNull(),
   },
   (table) => ({
     // Payment history is queried per payer wallet (#285).
     payerAddressIdx: index("idx_payments_payer_address").on(table.payerAddress),
+    // Publisher analytics and leaderboard aggregate payments by resource and recipient (#361).
+    resourceRecipientIdx: index("idx_payments_resource_recipient").on(
+      table.resourceId,
+      table.recipientAddress,
+    ),
   }),
 );
 

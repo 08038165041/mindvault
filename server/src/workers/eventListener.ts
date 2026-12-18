@@ -7,6 +7,7 @@ import { resources } from "../db/schema.js";
 import { config } from "../config.js";
 import { getLogger } from "../lib/logger.js";
 import { saveResourceTags } from "../services/resourceService.js";
+import { stroopsToUsdc } from "../utils/usdc.js";
 
 const POLL_INTERVAL_MS = 30_000;
 const EVENT_PAGE_LIMIT = 100;
@@ -207,7 +208,7 @@ async function handleSetPriceEvent(event: SorobanEvent): Promise<void> {
   if (event.value.type === "i128" || event.value.type === "string") {
     const rawPrice = event.value.value ?? "0";
     const stroops = BigInt(rawPrice);
-    const usdc = (Number(stroops) / 10_000_000).toFixed(7).replace(/\.?0+$/, "");
+    const usdc = stroopsToUsdc(stroops);
 
     await db.update(resources).set({ price: usdc }).where(eq(resources.id, id));
 

@@ -5,22 +5,28 @@ on:
   push:
     branches: [main]
 
+permissions: {}
+
 jobs:
   fmt:
     name: Format Check
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt
 
       - name: Cache Cargo registry
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -38,19 +44,23 @@ jobs:
   build-and-test:
     name: Build & Test Contract
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: wasm32-unknown-unknown,wasm32v1-none
           components: rust-src
 
       - name: Cache Cargo registry
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -64,7 +74,7 @@ jobs:
       - name: Install Stellar CLI
         run: |
           curl -fsSL https://github.com/stellar/stellar-cli/raw/main/install.sh | sh
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Build optimized wasm contract
         working-directory: contract
@@ -100,7 +110,7 @@ jobs:
       # jump so growth trends are visible before they ever approach the cap.
       - name: Restore WASM size baseline
         id: wasm-size-baseline
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: contract/.wasm-size-baseline
           key: wasm-size-baseline-main-${{ github.sha }}
@@ -150,13 +160,13 @@ jobs:
 
       - name: Persist WASM size baseline
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: contract/.wasm-size-baseline
           key: wasm-size-baseline-main-${{ github.sha }}
 
       - name: Upload wasm artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vault-registry-wasm
           path: contract/target/wasm32v1-none/release/*.wasm
@@ -166,28 +176,139 @@ jobs:
         working-directory: contract
         run: cargo test
 
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+
       - name: Refresh storage footprint report
         working-directory: contract/contracts/vault-registry
         run: make footprint
 
       - name: Verify storage footprint report
-        run: node scripts/refresh-storage-footprint.mjs --check
+        run: |
+          node scripts/refresh-storage-footprint.mjs --check
+          git diff --exit-code docs/contract-storage-footprint.md
+
+  security-and-size:
+    name: Security, Reproducibility & WASM Size Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: wasm32-unknown-unknown,wasm32v1-none
+          components: rust-src
+
+      - name: Install cargo-deny and cargo-audit
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-deny,cargo-audit
+
+      - name: Cache Cargo registry and advisory DB
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/advisory-db
+            contract/target
+          key: ${{ runner.os }}-contract-sec-${{ hashFiles('contract/Cargo.toml', 'contract/Cargo.lock', 'contract/deny.toml', 'contract/contracts/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-contract-sec-
+            ${{ runner.os }}-cargo-
+
+      - name: Run cargo-deny checks
+        working-directory: contract
+        run: cargo deny --manifest-path Cargo.toml check
+
+      - name: Run cargo-audit checks
+        working-directory: contract
+        run: cargo audit
+
+      - name: Install Stellar CLI
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/raw/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build optimized WASM and verify reproducibility & size budget
+        working-directory: contract
+        run: |
+          WASM_FILE="target/wasm32v1-none/release/vault_registry.wasm"
+          MAX_SIZE=114688
+
+          stellar contract build --manifest-path Cargo.toml --optimize
+          HASH_1=$(sha256sum "$WASM_FILE" | awk '{print $1}')
+          SIZE=$(stat -c%s "$WASM_FILE")
+
+          # Clean only the contract crate and rebuild to verify deterministic output.
+          cargo clean --manifest-path Cargo.toml -p vault-registry --release --target wasm32v1-none
+          rm -f "$WASM_FILE"
+          stellar contract build --manifest-path Cargo.toml --optimize
+          HASH_2=$(sha256sum "$WASM_FILE" | awk '{print $1}')
+
+          echo "Optimized WASM size: ${SIZE} bytes (budget: ${MAX_SIZE} bytes)"
+          echo "Build 1 SHA-256: ${HASH_1}"
+          echo "Build 2 SHA-256: ${HASH_2}"
+
+          REPRO_STATUS="PASS"
+          if [ "$HASH_1" != "$HASH_2" ]; then
+            REPRO_STATUS="FAIL"
+          fi
+
+          BUDGET_STATUS="PASS"
+          if [ "$SIZE" -gt "$MAX_SIZE" ]; then
+            BUDGET_STATUS="FAIL"
+          fi
+
+          {
+            echo "### Vault Registry WASM Security & Size Gate"
+            echo ""
+            echo "| Check | Result |"
+            echo "| --- | --- |"
+            echo "| Artifact | \`${WASM_FILE}\` |"
+            echo "| Optimized Size | ${SIZE} bytes (budget: ${MAX_SIZE} bytes) — ${BUDGET_STATUS} |"
+            echo "| SHA-256 Checksum | \`${HASH_1}\` |"
+            echo "| Reproducible Build | ${REPRO_STATUS} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$HASH_1" != "$HASH_2" ]; then
+            echo "::error::Non-deterministic WASM build detected (${HASH_1} != ${HASH_2})."
+            exit 1
+          fi
+
+          if [ "$SIZE" -gt "$MAX_SIZE" ]; then
+            echo "::error::WASM size (${SIZE} bytes) exceeds budget (${MAX_SIZE} bytes)."
+            exit 1
+          fi
 
   no-std-check:
     name: Check no_std Compatibility
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: wasm32-unknown-unknown,wasm32v1-none
 
       - name: Cache Cargo registry
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry

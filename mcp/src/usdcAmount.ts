@@ -34,17 +34,15 @@
  * value never loses precision on the way through.
  */
 
+import {
+  STROOPS_PER_USDC,
+  USDC_DECIMALS,
+  stroopsToUsdc as sharedStroopsToUsdc,
+  validateUsdcAmount,
+} from "@mindvault/registry-client";
+
 /** Stellar's fixed precision: 7 decimal places, so 1 USDC = 10,000,000 stroops. */
-export const STROOPS_PER_USDC = 10_000_000n;
-
-/** Decimal places carried by a Stellar asset amount. */
-export const USDC_DECIMALS = 7;
-
-/** A non-negative decimal amount with at most 7 fractional digits. */
-const USDC_DECIMAL_PATTERN = /^\d+(?:\.\d{1,7})?$/;
-
-/** Same, allowing a leading minus — Horizon never sends one, a contract can. */
-const SIGNED_DECIMAL_PATTERN = /^-?\d+(?:\.\d{1,7})?$/;
+export { STROOPS_PER_USDC, USDC_DECIMALS };
 
 /**
  * Render an integer stroop count as a decimal USDC string.
@@ -53,11 +51,7 @@ const SIGNED_DECIMAL_PATTERN = /^-?\d+(?:\.\d{1,7})?$/;
  * amounts from either source compare as equal strings after normalization.
  */
 export function stroopsToUsdc(stroops: bigint): string {
-  const negative = stroops < 0n;
-  const abs = negative ? -stroops : stroops;
-  const whole = abs / STROOPS_PER_USDC;
-  const fraction = abs % STROOPS_PER_USDC;
-  return `${negative ? "-" : ""}${whole}.${fraction.toString().padStart(USDC_DECIMALS, "0")}`;
+  return sharedStroopsToUsdc(stroops, { allowNegative: true, trimTrailingZeros: false });
 }
 
 /**
@@ -71,20 +65,13 @@ export function usdcToStroops(
   value: string,
   options: { allowNegative?: boolean } = {},
 ): bigint | null {
-  const text = value.trim();
-  const pattern = options.allowNegative ? SIGNED_DECIMAL_PATTERN : USDC_DECIMAL_PATTERN;
-  if (!pattern.test(text)) return null;
-
-  const negative = text.startsWith("-");
-  const [whole, fractional = ""] = (negative ? text.slice(1) : text).split(".");
-  const stroops =
-    BigInt(whole) * STROOPS_PER_USDC + BigInt(fractional.padEnd(USDC_DECIMALS, "0") || "0");
-  return negative ? -stroops : stroops;
+  const result = validateUsdcAmount(value, { allowNegative: options.allowNegative });
+  return result.valid ? result.stroops : null;
 }
 
 /** Whether a string is a well-formed non-negative USDC decimal amount. */
 export function isUsdcDecimal(value: unknown): value is string {
-  return typeof value === "string" && USDC_DECIMAL_PATTERN.test(value.trim());
+  return typeof value === "string" && validateUsdcAmount(value).valid;
 }
 
 /**

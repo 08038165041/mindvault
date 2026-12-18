@@ -18,6 +18,16 @@
  */
 
 import { currentToolSignal } from "./toolCancellation.js";
+import { correlationHeaders } from "./correlation.js";
+import {
+  TRACEPARENT_HEADER,
+  currentTraceContext,
+  formatTraceparent,
+  parseTraceparent,
+  traceHeaders,
+  withTracedSpan,
+} from "./tracing.js";
+import { redactSecrets } from "./redaction.js";
 
 // ── User-Agent ────────────────────────────────────────────────────────────────
 
@@ -132,7 +142,65 @@ export function isTimeoutDisabled(timeoutMs: number): boolean {
  * caller already supplied is honoured too: aborting either one aborts the
  * request.
  */
-export async function fetchWithTimeout(
+function readHeaderCaseInsensitive(
+  existing: HeadersInit | undefined,
+  name: string,
+): string | undefined {
+  if (!existing) return undefined;
+  const target = name.toLowerCase();
+  if (existing instanceof Headers) {
+    return existing.get(target) ?? undefined;
+  }
+  if (Array.isArray(existing)) {
+    const found = existing.find(([k]) => k.toLowerCase() === target);
+    return found?.[1];
+  }
+  for (const [k, v] of Object.entries(existing)) {
+    if (k.toLowerCase() === target) return v;
+  }
+  return undefined;
+}
+
+function mergeRequestHeaders(
+  existing: HeadersInit | undefined,
+  additions: Record<string, string>,
+  overrideKeys: ReadonlySet<string> = new Set(),
+): HeadersInit | undefined {
+  const entries = Object.entries(additions);
+  if (entries.length === 0) return existing;
+  if (existing instanceof Headers) {
+    const merged = new Headers(existing);
+    for (const [key, value] of entries) {
+      if (overrideKeys.has(key.toLowerCase()) || !merged.has(key)) {
+        merged.set(key, value);
+      }
+    }
+    return merged;
+  }
+  if (Array.isArray(existing)) {
+    const filtered = existing.filter(([k]) => !overrideKeys.has(k.toLowerCase()));
+    const existingKeys = new Set(filtered.map(([k]) => k.toLowerCase()));
+    return [...filtered, ...entries.filter(([k]) => !existingKeys.has(k.toLowerCase()))];
+  }
+  const base: Record<string, string> = {};
+  if (existing) {
+    for (const [k, v] of Object.entries(existing)) {
+      if (!overrideKeys.has(k.toLowerCase())) base[k] = v;
+    }
+  }
+  return {
+    ...base,
+    ...additions,
+  };
+}
+
+function requestUrlString(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
+
+async function runSingleFetch(
   fetchImpl: typeof fetch,
   input: RequestInfo | URL,
   init: RequestInit | undefined,
@@ -168,6 +236,60 @@ export async function fetchWithTimeout(
     clearTimeout(timer);
     callerSignal?.removeEventListener("abort", forwardAbort);
   }
+}
+
+export async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  service: TimeoutService,
+  timeoutMs: number,
+): Promise<Response> {
+  const activeTrace = currentTraceContext();
+  if (!activeTrace) {
+    const corrHeaders = correlationHeaders(init?.headers);
+    const nextInit =
+      Object.keys(corrHeaders).length > 0
+        ? { ...init, headers: mergeRequestHeaders(init?.headers, corrHeaders) }
+        : init;
+    return runSingleFetch(fetchImpl, input, nextInit, service, timeoutMs);
+  }
+
+  const method = (init?.method ?? "GET").toUpperCase();
+  const url = redactSecrets(requestUrlString(input));
+  return withTracedSpan(
+    {
+      name: service === "soroban" ? "soroban.rpc" : `http.${service}`,
+      kind: "CLIENT",
+      attributes: {
+        "http.request.method": method,
+        "url.full": url,
+        "mindvault.service": service,
+      },
+    },
+    async (spanCtx, setAttribute) => {
+      const existingTraceparent = parseTraceparent(
+        readHeaderCaseInsensitive(init?.headers, TRACEPARENT_HEADER),
+      );
+      const shouldUpdateChildSpan =
+        !existingTraceparent || existingTraceparent.traceId === spanCtx.traceId;
+      const propagated: Record<string, string> = {
+        ...correlationHeaders(init?.headers),
+        ...traceHeaders(init?.headers, spanCtx.spanId),
+        ...(shouldUpdateChildSpan ? { [TRACEPARENT_HEADER]: formatTraceparent(spanCtx) } : {}),
+      };
+      const overrideKeys = shouldUpdateChildSpan
+        ? new Set([TRACEPARENT_HEADER])
+        : new Set<string>();
+      const nextInit =
+        Object.keys(propagated).length > 0
+          ? { ...init, headers: mergeRequestHeaders(init?.headers, propagated, overrideKeys) }
+          : init;
+      const response = await runSingleFetch(fetchImpl, input, nextInit, service, timeoutMs);
+      setAttribute("http.response.status_code", response.status);
+      return response;
+    },
+  );
 }
 
 /**
