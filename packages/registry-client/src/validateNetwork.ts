@@ -1,3 +1,4 @@
+import { isValidContractId, looksLikeSecretSeed } from "./identifiers.js";
 import { rpc } from "@stellar/stellar-sdk";
 import {
   getNetworkPreset,
@@ -244,6 +245,31 @@ export function validateNetworkConfig(input: NetworkConfigInput): NetworkValidat
     }
   }
 
+  if (input.usdcSacContractId) {
+    if (!isValidContractId(input.usdcSacContractId)) {
+      const detail = looksLikeSecretSeed(input.usdcSacContractId)
+        ? "received a secret seed ([REDACTED]) instead of a contract ID (C...)"
+        : "not a valid Stellar contract ID (C... with valid StrKey checksum)";
+      issues.push({
+        field: "USDC_CONTRACT_ID",
+        message: `USDC_CONTRACT_ID is invalid: ${detail}.`,
+      });
+    } else if (input.usdcSacContractId !== preset.usdcSacContractId) {
+      issues.push({
+        field: "USDC_CONTRACT_ID",
+        message: `USDC_CONTRACT_ID does not match the canonical ${input.stellarNetwork} USDC SAC.`,
+      });
+    }
+  }
+
+  if (input.registryContractId) {
+    if (!isValidContractId(input.registryContractId)) {
+      const detail = looksLikeSecretSeed(input.registryContractId)
+        ? "received a secret seed ([REDACTED]) instead of a contract ID (C...)"
+        : "not a valid Stellar contract ID (C... with valid StrKey checksum)";
+      issues.push({
+        field: "VAULT_REGISTRY_CONTRACT_ID",
+        message: `VAULT_REGISTRY_CONTRACT_ID is invalid: ${detail}.`,
   if (input.registryContractId !== undefined) {
     const trimmedRegistryId = input.registryContractId.trim();
     if (trimmedRegistryId) {
@@ -275,6 +301,21 @@ export function validateNetworkConfig(input: NetworkConfigInput): NetworkValidat
         field: "NETWORK_PASSPHRASE",
         message: `NETWORK_PASSPHRASE does not match ${input.stellarNetwork} (${preset.networkPassphrase}).`,
       });
+    } else if (
+      preset.defaultRegistryContractId &&
+      input.registryContractId !== preset.defaultRegistryContractId &&
+      input.stellarNetwork === "testnet"
+    ) {
+      // Custom testnet contract IDs are allowed — only warn when clearly cross-network.
+      const otherPreset = getNetworkPreset(
+        input.stellarNetwork === "testnet" ? "mainnet" : "testnet",
+      );
+      if (otherPreset.defaultRegistryContractId === input.registryContractId) {
+        issues.push({
+          field: "VAULT_REGISTRY_CONTRACT_ID",
+          message: `Registry contract ID belongs to ${otherPreset.stellarNetwork}, not ${input.stellarNetwork}.`,
+        });
+      }
     }
   }
 

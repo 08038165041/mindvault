@@ -35,7 +35,7 @@ import { DEBUG_BUNDLE_MAX_AUDIT_LINES } from "./debugBundleSchema.js";
 import { RESET_CONFIRM_STRINGS, RESET_DECLINE_STRINGS } from "./resetGuard.js";
 import { TOOL_DEFINITIONS } from "./tools.js";
 import { MAX_SETTLEMENT_TIMEOUT_MS, MIN_SETTLEMENT_INTERVAL_MS } from "./settlement.js";
-import { StrKey } from "@stellar/stellar-sdk";
+import { isValidAccountId } from "@mindvault/registry-client";
 
 // ── Spec model ────────────────────────────────────────────────────────────────
 
@@ -919,7 +919,7 @@ function validateString(
 }
 
 export function isValidStellarPublicKey(value: unknown): value is string {
-  return typeof value === "string" && StrKey.isValidEd25519PublicKey(value);
+  return isValidAccountId(value);
 }
 
 function validateEnum(

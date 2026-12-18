@@ -44,11 +44,26 @@ export {
 
 export {
   REGISTRY_CLIENT_VERSION,
+  formatScSpecTypeDef,
+  functionSpecToSignature,
+  parseSpecEntries,
+  parseWasmFunctionSpecs,
+  buildAbiManifest,
+  getBindingAbiManifest,
+  getBindingMethodSignatures,
   getBindingMethodNames,
+  fetchDeployedMethodSignatures,
   fetchDeployedMethodNames,
   compareMethodSets,
+  compareAbiSpecs,
   formatBindingCheck,
   checkContractBindings,
+  type MethodParamSpec,
+  type MethodSignatureSpec,
+  type ContractAbiManifest,
+  type SignatureMismatchReason,
+  type SignatureMismatch,
+  type AbiComparison,
   type BindingComparison,
   type BindingCheckOptions,
   type BindingCheckResult,
@@ -57,6 +72,39 @@ export {
 } from "./bindingCheck.js";
 
 export {
+  USDC_DECIMALS,
+  STROOPS_PER_USDC,
+  I128_MIN,
+  I128_MAX,
+  validateUsdcAmount,
+  usdcToStroops,
+  stroopsToUsdc,
+  type UsdcValidationErrorCode,
+  type UsdcValidationResult,
+  type ValidateUsdcOptions,
+  type StroopsToUsdcOptions,
+} from "./units.js";
+
+export {
+  isValidAccountId,
+  isValidPublicKey,
+  isValidContractId,
+  isValidSecretSeed,
+  isValidTxHash,
+  isValidTransactionHash,
+  looksLikeSecretSeed,
+  redactSecretSeed,
+  assertValidAccountId,
+  assertValidContractId,
+  assertValidTxHash,
+} from "./identifiers.js";
+
+export {
+  simulateAndEstimate,
+  type SimulationFootprintSummary,
+  type SimulationPreflightResult,
+  type SimulateAndEstimateOptions,
+} from "./simulation.js";
   SUPPORTED_EVENT_TOPICS,
   decodeContractEvent,
   isUnknownRegistryEvent,

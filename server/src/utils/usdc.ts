@@ -1,3 +1,16 @@
+export {
+  USDC_DECIMALS,
+  STROOPS_PER_USDC,
+  I128_MIN,
+  I128_MAX,
+  usdcToStroops,
+  stroopsToUsdc,
+  validateUsdcAmount,
+  type StroopsToUsdcOptions,
+  type UsdcValidationErrorCode,
+  type UsdcValidationResult,
+  type ValidateUsdcOptions,
+} from "@mindvault/registry-client";
 export const USDC_DECIMALS = 7;
 export const USDC_SCALE = 10_000_000n;
 

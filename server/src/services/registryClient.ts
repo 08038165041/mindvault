@@ -4,6 +4,7 @@ import {
   Errors,
   listResources,
   networkPassphraseForX402,
+  usdcToStroops,
   type Resource,
 } from "@mindvault/registry-client";
 import { config } from "../config.js";
@@ -21,7 +22,7 @@ export const registryClient = new Client({
   publicKey: keypair.publicKey(),
 });
 
-export { NETWORK_PASSPHRASE, keypair as registryKeypair };
+export { NETWORK_PASSPHRASE, keypair as registryKeypair, usdcToStroops };
 export type { Resource };
 
 /**
