@@ -22,7 +22,18 @@ export function createApp(): Express {
   const app = express();
 
   app.use(securityHeaders());
-  app.use(compression());
+  app.use(
+    compression({
+      filter: (req, res) => {
+        // Never compress byte-range or streaming file downloads — compression
+        // alters Content-Length and breaks HTTP 206 Partial Content resume.
+        if (req.headers.range || res.getHeader("Accept-Ranges") || res.statusCode === 206) {
+          return false;
+        }
+        return compression.filter(req, res);
+      },
+    }),
+  );
   app.use(corsMiddleware());
   app.use(requestContextMiddleware);
   app.use(inFlightMiddleware);

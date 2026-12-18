@@ -17,6 +17,13 @@ const middlewareCache = new Map<
 const CACHE_TTL_MS = 60_000; // 1 minute
 
 export async function dynamicPaywall(req: Request, res: Response, next: NextFunction) {
+  // Resumed downloads validated by downloadTokenAuth bypass the x402 paywall
+  // so interrupted buyers can finish streaming without repaying (#356).
+  if ((req as any).downloadToken && (req as any).resource) {
+    next();
+    return;
+  }
+
   const resourceId = req.params.id as string;
 
   const resource = await db
