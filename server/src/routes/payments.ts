@@ -2,6 +2,7 @@ import { Router, type Router as RouterType } from "express";
 import { eq, desc } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { payments } from "../db/schema.js";
+import { resolvePaymentStroops } from "../utils/usdc.js";
 
 const router: RouterType = Router();
 
@@ -13,6 +14,7 @@ router.get("/payments/:id/receipt", async (req, res) => {
       id: payments.id,
       resourceId: payments.resourceId,
       amount: payments.amount,
+      amountStroops: payments.amountStroops,
       payerAddress: payments.payerAddress,
       recipientAddress: payments.recipientAddress,
       paidAt: payments.paidAt,
@@ -26,7 +28,10 @@ router.get("/payments/:id/receipt", async (req, res) => {
     return;
   }
 
-  res.json(payment);
+  res.json({
+    ...payment,
+    amountStroops: resolvePaymentStroops(payment).toString(),
+  });
 });
 
 // GET /buyers/:address/payments — buyer payment history
@@ -37,6 +42,7 @@ router.get("/buyers/:address/payments", async (req, res) => {
       id: payments.id,
       resourceId: payments.resourceId,
       amount: payments.amount,
+      amountStroops: payments.amountStroops,
       payerAddress: payments.payerAddress,
       recipientAddress: payments.recipientAddress,
       paidAt: payments.paidAt,
@@ -45,7 +51,12 @@ router.get("/buyers/:address/payments", async (req, res) => {
     .where(eq(payments.payerAddress, address))
     .orderBy(desc(payments.paidAt));
 
-  res.json(buyerPayments);
+  res.json(
+    buyerPayments.map((payment) => ({
+      ...payment,
+      amountStroops: resolvePaymentStroops(payment).toString(),
+    })),
+  );
 });
 
 export default router;

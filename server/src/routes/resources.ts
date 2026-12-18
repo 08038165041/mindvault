@@ -47,6 +47,7 @@ import {
   submitSignedTx,
 } from "../services/registryClient.js";
 import { parsePayerFromXPayment } from "../lib/parseXPayment.js";
+import { normalizeUsdcAmount, usdcToStroops } from "../utils/usdc.js";
 
 const router: RouterType = Router();
 
@@ -273,6 +274,18 @@ router.get("/resources/:id", downloadTokenAuth, dynamicPaywall, async (req, res)
       }
     }
 
+  const { amount: normalizedAmount, amountStroops } = normalizeUsdcAmount(resource.price);
+
+  const [payment] = await db
+    .insert(payments)
+    .values({
+      resourceId: resource.id,
+      payerAddress,
+      recipientAddress: resource.walletAddress,
+      amount: normalizedAmount,
+      amountStroops,
+    })
+    .returning();
     const [payment] = await db
       .insert(payments)
       .values({
@@ -301,6 +314,9 @@ router.get("/resources/:id", downloadTokenAuth, dynamicPaywall, async (req, res)
     res.json({
       url: resource.externalUrl,
       receipt: {
+        paymentId: payment.id,
+        amount: payment.amount,
+        amountStroops: payment.amountStroops.toString(),
         paymentId,
         amount: paymentAmount,
         currency: "USDC",
@@ -589,7 +605,7 @@ router.post(
         }
       } else {
         // Legacy flow: server signs and submits
-        const priceStroops = BigInt(Math.round(parseFloat(resource.price) * 1_000_000_0));
+        const priceStroops = usdcToStroops(resource.price.trim());
         const tx = await (registryClient as any).register(
           {
             creator: resource.walletAddress,

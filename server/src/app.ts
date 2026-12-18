@@ -37,7 +37,14 @@ export function createApp(): Express {
   app.use(corsMiddleware());
   app.use(requestContextMiddleware);
   app.use(inFlightMiddleware);
-  app.use(express.json({ limit: config.MAX_JSON_BODY_SIZE }));
+  app.use(
+    express.json({
+      limit: config.MAX_JSON_BODY_SIZE,
+      verify: (req, _res, buf) => {
+        (req as Request).rawBody = Buffer.from(buf);
+      },
+    }),
+  );
   app.use(requestTimeout(config.REQUEST_TIMEOUT_MS));
   app.use(requestDurationMiddleware);
 

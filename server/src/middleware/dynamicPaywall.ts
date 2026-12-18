@@ -8,6 +8,7 @@ import { getLogger } from "../lib/logger.js";
 import { network, sharedX402ResourceServer } from "../lib/x402.js";
 import { getResource } from "../services/registryClient.js";
 import { getOnChainPrice, normalizeUsdcPrice } from "../lib/stellarRegistry.js";
+import { stroopsToUsdc } from "../utils/usdc.js";
 
 // Cache middleware instances by resource ID to avoid re-creating on every request
 const middlewareCache = new Map<
@@ -102,8 +103,8 @@ export async function dynamicPaywall(req: Request, res: Response, next: NextFunc
     try {
       const onchainResource = await getResource(resourceId);
       if (onchainResource) {
-        // Convert from stroops (7 decimals) to USDC string
-        const onchainPriceUsdc = (Number(onchainResource.price) / 10_000_000).toString();
+        // Convert from stroops (7 decimals) to USDC string using exact integer arithmetic
+        const onchainPriceUsdc = stroopsToUsdc(BigInt(onchainResource.price));
         finalPrice = onchainPriceUsdc;
       }
     } catch (error) {
