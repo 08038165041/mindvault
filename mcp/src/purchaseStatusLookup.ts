@@ -15,10 +15,11 @@
  * `unknown`, so one buyer can never learn about another's purchases.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { dirname, join } from "path";
 import { purchasesFilePath } from "./purchaseHistory.js";
 import { isAmbiguousOutcome } from "./publishRetryPolicy.js";
+import { writeAtomically } from "./stateBackup.js";
 
 export type PurchaseAttemptState = "pending" | "settled" | "failed";
 export type PurchaseLookupState = PurchaseAttemptState | "unknown";
@@ -85,9 +86,8 @@ function load(): AttemptFile {
 
 function save(store: AttemptFile): void {
   const file = purchaseAttemptsFilePath();
-  mkdirSync(dirname(file), { recursive: true });
   const attempts = store.attempts.slice(-MAX_PURCHASE_ATTEMPTS);
-  writeFileSync(file, JSON.stringify({ version: 1, attempts }, null, 2), { mode: 0o600 });
+  writeAtomically(file, JSON.stringify({ version: 1, attempts }, null, 2), 0o600);
 }
 
 /** Find the attempt for exactly this profile and key. */

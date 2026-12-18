@@ -20,6 +20,7 @@ web/stats.html
 .stellar/
 
 packages/registry-client/bindings-tmp/
+packages/registry-client/.cjs-build-tmp/
 
 # Logs
 *.log

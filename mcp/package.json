@@ -40,7 +40,8 @@
     "provenance": "tsx scripts/write-provenance.ts",
     "smoke": "tsx scripts/smoke.ts",
     "smoke:install": "tsx scripts/install-smoke.ts",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:stdio": "vitest run src/stdioProtocol.test.ts"
   },
   "dependencies": {
     "@mindvault/registry-client": "workspace:*",

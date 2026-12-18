@@ -5,22 +5,6 @@ on:
     branches:
       - main
       - master
-    paths:
-      - "server/**"
-      - "web/**"
-      - "packages/**"
-      - "mcp/**"
-      - "contract/**"
-      - "scripts/**"
-      - "tests/**"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".eslintrc.cjs"
-      - ".prettierrc"
-      - "prettier.config.js"
-      - ".github/workflows/pr.yml"
-
 concurrency:
   group: pr-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -28,6 +12,66 @@ concurrency:
 permissions: {}
 
 jobs:
+  pr-hygiene:
+    name: PR hygiene (lockfiles, commits, OpenAPI, markdown)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Enforce single package manager (reject package-lock.json / yarn.lock changes)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          CHANGED_LOCKFILES=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -E '(^|/)(package-lock\.json|yarn\.lock)$' || true)
+          if [ -n "$CHANGED_LOCKFILES" ]; then
+            echo "::error::Non-pnpm lockfile(s) modified or added: ${CHANGED_LOCKFILES}. MindVault uses pnpm exclusively (pnpm-lock.yaml)."
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+          cache: "pnpm"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Enforce Conventional Commits on PR commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$BASE_SHA" != "$HEAD_SHA" ]; then
+            pnpm exec commitlint --from "$BASE_SHA" --to "$HEAD_SHA" --verbose
+          fi
+
+      - name: Check OpenAPI spec drift
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-openapi-drift.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
+
+      - name: Check Markdown formatting on changed files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          CHANGED_MD=$(git diff --name-only --diff-filter=ACMR "$BASE_SHA" "$HEAD_SHA" \
+            | grep -E '\.md$' \
+            | grep -vxF -e 'contract/README.md' -e 'docs/contract-storage-footprint.md' || true)
+          if [ -n "$CHANGED_MD" ]; then
+            echo "$CHANGED_MD" | tr '\n' '\0' | xargs -0 pnpm exec prettier --check
+          else
+            echo "No changed Markdown files to format-check."
+          fi
+
   affected:
     name: Detect affected packages
     runs-on: ubuntu-latest
@@ -194,6 +238,7 @@ jobs:
       # (node dist/index.js over stdio) and drive fixture-backed tool calls.
       - run: pnpm --filter @mindvault/mcp build
       - run: pnpm --filter @mindvault/mcp smoke:install
+      - run: pnpm --filter @mindvault/mcp test:stdio
       - name: Run unit tests with coverage
         run: pnpm --filter @mindvault/mcp exec vitest run --coverage
       - run: pnpm run test:catalog-parity
@@ -210,7 +255,7 @@ jobs:
   contract-ci:
     name: Contract formatting, lint, and tests
     needs: affected
-    if: needs.affected.outputs.contract == 'true'
+    if: ${{ !cancelled() && needs.affected.outputs.contract == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
