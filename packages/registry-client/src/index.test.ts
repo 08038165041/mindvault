@@ -1,4 +1,7 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { Networks } from "@stellar/stellar-sdk";
 import { Client as ContractClient } from "@stellar/stellar-sdk/contract";
 import {
@@ -13,7 +16,10 @@ import {
   resolveStellarNetwork,
   normalizeX402Network,
   inferNetworkFromX402,
+  inferNetworkFromRpcUrl,
+  inferNetworkFromHorizonUrl,
   validateNetworkConfig,
+  verifyRpcMatchesNetwork,
   X402_NETWORK_IDS,
 } from "./index.js";
 
@@ -102,6 +108,268 @@ describe("network defaults", () => {
     expect(usdcIssue?.message).toContain("valid StrKey checksum");
     expect(regIssue?.message).toContain("[REDACTED]");
     expect(regIssue?.message).not.toContain(secretSeed);
+  it("accepts consistent testnet and mainnet configurations", () => {
+    expect(
+      validateNetworkConfig({
+        stellarNetwork: "testnet",
+        x402Network: networks.testnet.x402Network,
+        sorobanRpcUrl: networks.testnet.sorobanRpcUrl,
+        horizonUrl: networks.testnet.horizonUrl,
+        usdcSacContractId: networks.testnet.usdcSacContractId,
+        registryContractId: networks.testnet.defaultRegistryContractId!,
+        networkPassphrase: networks.testnet.networkPassphrase,
+      }),
+    ).toEqual([]);
+
+    expect(
+      validateNetworkConfig({
+        stellarNetwork: "mainnet",
+        x402Network: networks.mainnet.x402Network,
+        sorobanRpcUrl: networks.mainnet.sorobanRpcUrl,
+        horizonUrl: networks.mainnet.horizonUrl,
+        usdcSacContractId: networks.mainnet.usdcSacContractId,
+        registryContractId: "CMAINNETCUSTOMREGISTRY000000000000000000000000000000000000",
+        networkPassphrase: networks.mainnet.networkPassphrase,
+      }),
+    ).toEqual([]);
+  });
+
+  describe("cross-network mismatch matrix", () => {
+    const cases: Array<{
+      name: string;
+      input: Parameters<typeof validateNetworkConfig>[0];
+      expectedFields: string[];
+    }> = [
+      {
+        name: "mainnet with testnet x402 NETWORK",
+        input: {
+          stellarNetwork: "mainnet",
+          x402Network: networks.testnet.x402Network,
+          sorobanRpcUrl: networks.mainnet.sorobanRpcUrl,
+          usdcSacContractId: networks.mainnet.usdcSacContractId,
+        },
+        expectedFields: ["NETWORK"],
+      },
+      {
+        name: "testnet with mainnet x402 alias stellar:mainnet",
+        input: {
+          stellarNetwork: "testnet",
+          x402Network: "stellar:mainnet",
+          sorobanRpcUrl: networks.testnet.sorobanRpcUrl,
+          usdcSacContractId: networks.testnet.usdcSacContractId,
+        },
+        expectedFields: ["NETWORK"],
+      },
+      {
+        name: "mainnet with testnet USDC SAC contract ID",
+        input: {
+          stellarNetwork: "mainnet",
+          x402Network: networks.mainnet.x402Network,
+          sorobanRpcUrl: networks.mainnet.sorobanRpcUrl,
+          usdcSacContractId: networks.testnet.usdcSacContractId,
+        },
+        expectedFields: ["USDC_CONTRACT_ID"],
+      },
+      {
+        name: "testnet with mainnet USDC SAC contract ID",
+        input: {
+          stellarNetwork: "testnet",
+          x402Network: networks.testnet.x402Network,
+          sorobanRpcUrl: networks.testnet.sorobanRpcUrl,
+          usdcSacContractId: networks.mainnet.usdcSacContractId,
+        },
+        expectedFields: ["USDC_CONTRACT_ID"],
+      },
+      {
+        name: "mainnet with non-canonical USDC SAC contract ID",
+        input: {
+          stellarNetwork: "mainnet",
+          x402Network: networks.mainnet.x402Network,
+          sorobanRpcUrl: networks.mainnet.sorobanRpcUrl,
+          usdcSacContractId: "CBOGUSUSDC000000000000000000000000000000000000000000000000",
+        },
+        expectedFields: ["USDC_CONTRACT_ID"],
+      },
+      {
+        name: "mainnet with testnet default registry contract ID",
+        input: {
+          stellarNetwork: "mainnet",
+          x402Network: networks.mainnet.x402Network,
+          sorobanRpcUrl: networks.mainnet.sorobanRpcUrl,
+          usdcSacContractId: networks.mainnet.usdcSacContractId,
+          registryContractId: networks.testnet.defaultRegistryContractId!,
+        },
+        expectedFields: ["VAULT_REGISTRY_CONTRACT_ID"],
+      },
+      {
+        name: "mainnet with testnet Soroban RPC URL",
+        input: {
+          stellarNetwork: "mainnet",
+          x402Network: networks.mainnet.x402Network,
+          sorobanRpcUrl: networks.testnet.sorobanRpcUrl,
+          usdcSacContractId: networks.mainnet.usdcSacContractId,
+        },
+        expectedFields: ["SOROBAN_RPC_URL"],
+      },
+      {
+        name: "testnet with mainnet Soroban RPC URL",
+        input: {
+          stellarNetwork: "testnet",
+          x402Network: networks.testnet.x402Network,
+          sorobanRpcUrl: networks.mainnet.sorobanRpcUrl,
+          usdcSacContractId: networks.testnet.usdcSacContractId,
+        },
+        expectedFields: ["SOROBAN_RPC_URL"],
+      },
+      {
+        name: "mainnet with testnet Horizon URL",
+        input: {
+          stellarNetwork: "mainnet",
+          x402Network: networks.mainnet.x402Network,
+          sorobanRpcUrl: networks.mainnet.sorobanRpcUrl,
+          horizonUrl: networks.testnet.horizonUrl,
+          usdcSacContractId: networks.mainnet.usdcSacContractId,
+        },
+        expectedFields: ["HORIZON_URL"],
+      },
+      {
+        name: "testnet with mainnet Horizon URL",
+        input: {
+          stellarNetwork: "testnet",
+          x402Network: networks.testnet.x402Network,
+          sorobanRpcUrl: networks.testnet.sorobanRpcUrl,
+          horizonUrl: networks.mainnet.horizonUrl,
+          usdcSacContractId: networks.testnet.usdcSacContractId,
+        },
+        expectedFields: ["HORIZON_URL"],
+      },
+      {
+        name: "mainnet with testnet network passphrase",
+        input: {
+          stellarNetwork: "mainnet",
+          x402Network: networks.mainnet.x402Network,
+          sorobanRpcUrl: networks.mainnet.sorobanRpcUrl,
+          networkPassphrase: networks.testnet.networkPassphrase,
+        },
+        expectedFields: ["NETWORK_PASSPHRASE"],
+      },
+      {
+        name: "Horizon URL supplied as SOROBAN_RPC_URL",
+        input: {
+          stellarNetwork: "mainnet",
+          x402Network: networks.mainnet.x402Network,
+          sorobanRpcUrl: networks.mainnet.horizonUrl,
+        },
+        expectedFields: ["SOROBAN_RPC_URL"],
+      },
+      {
+        name: "USDC contract ID accidentally reused as VAULT_REGISTRY_CONTRACT_ID",
+        input: {
+          stellarNetwork: "mainnet",
+          x402Network: networks.mainnet.x402Network,
+          sorobanRpcUrl: networks.mainnet.sorobanRpcUrl,
+          registryContractId: networks.mainnet.usdcSacContractId,
+        },
+        expectedFields: ["VAULT_REGISTRY_CONTRACT_ID"],
+      },
+    ];
+
+    for (const testCase of cases) {
+      it(`rejects ${testCase.name}`, () => {
+        const issues = validateNetworkConfig(testCase.input);
+        for (const field of testCase.expectedFields) {
+          expect(issues.some((i) => i.field === field)).toBe(true);
+        }
+      });
+    }
+
+    it("allows neutral self-hosted proxy RPC URLs unless requireKnownRpcHost is set", () => {
+      const proxyInput = {
+        stellarNetwork: "mainnet" as const,
+        x402Network: networks.mainnet.x402Network,
+        sorobanRpcUrl: "https://stellar-proxy.internal/soroban",
+        horizonUrl: "https://stellar-proxy.internal/horizon",
+        usdcSacContractId: networks.mainnet.usdcSacContractId,
+      };
+      expect(validateNetworkConfig(proxyInput)).toEqual([]);
+      const strictIssues = validateNetworkConfig({
+        ...proxyInput,
+        requireKnownRpcHost: true,
+      });
+      expect(strictIssues.map((i) => i.field).sort()).toEqual(["HORIZON_URL", "SOROBAN_RPC_URL"]);
+    });
+
+    it("infers mainnet and testnet URLs consistently", () => {
+      expect(inferNetworkFromRpcUrl("https://soroban.stellar.org")).toBe("mainnet");
+      expect(inferNetworkFromRpcUrl("https://rpc.mainnet.example.com")).toBe("mainnet");
+      expect(inferNetworkFromRpcUrl("https://soroban-testnet.stellar.org")).toBe("testnet");
+      expect(inferNetworkFromRpcUrl("https://proxy.example.com")).toBeUndefined();
+      expect(inferNetworkFromHorizonUrl("https://horizon.stellar.org")).toBe("mainnet");
+      expect(inferNetworkFromHorizonUrl("https://horizon-testnet.stellar.org")).toBe("testnet");
+      expect(inferNetworkFromHorizonUrl("https://proxy.example.com")).toBeUndefined();
+    });
+  });
+
+  describe("verifyRpcMatchesNetwork", () => {
+    it("returns match when proxy RPC passphrase equals the expected network passphrase", async () => {
+      const result = await verifyRpcMatchesNetwork({
+        stellarNetwork: "mainnet",
+        sorobanRpcUrl: "https://stellar-proxy.internal/rpc",
+        getNetwork: async () => ({ passphrase: Networks.PUBLIC }),
+      });
+      expect(result).toEqual({
+        ok: true,
+        status: "match",
+        expectedPassphrase: Networks.PUBLIC,
+        actualPassphrase: Networks.PUBLIC,
+      });
+    });
+
+    it("detects cross-network passphrase mismatch on a proxy RPC cleanly", async () => {
+      const result = await verifyRpcMatchesNetwork({
+        stellarNetwork: "mainnet",
+        sorobanRpcUrl: "https://stellar-proxy.internal/rpc",
+        getNetwork: async () => ({ passphrase: Networks.TESTNET }),
+      });
+      expect(result.ok).toBe(false);
+      expect(result.status).toBe("mismatch");
+      expect(result.expectedPassphrase).toBe(Networks.PUBLIC);
+      expect(result.actualPassphrase).toBe(Networks.TESTNET);
+      expect(result.issue?.field).toBe("SOROBAN_RPC_URL");
+      expect(result.issue?.message).toContain("serves testnet");
+    });
+
+    it("detects arbitrary unrecognized passphrase mismatches", async () => {
+      const result = await verifyRpcMatchesNetwork({
+        stellarNetwork: "testnet",
+        sorobanRpcUrl: "https://local-stellar.internal:8000/soroban/rpc",
+        getNetwork: async () => ({ passphrase: "Standalone Network ; February 2017" }),
+      });
+      expect(result.ok).toBe(false);
+      expect(result.status).toBe("mismatch");
+      expect(result.issue?.message).toContain("Standalone Network");
+    });
+
+    it("returns status 'error' when the RPC probe rejects or URL is invalid", async () => {
+      const networkErr = await verifyRpcMatchesNetwork({
+        stellarNetwork: "mainnet",
+        sorobanRpcUrl: "https://stellar-proxy.internal/rpc",
+        getNetwork: async () => {
+          throw new Error("ECONNREFUSED");
+        },
+      });
+      expect(networkErr.ok).toBe(false);
+      expect(networkErr.status).toBe("error");
+      expect(networkErr.issue?.message).toContain("ECONNREFUSED");
+
+      const badUrl = await verifyRpcMatchesNetwork({
+        stellarNetwork: "testnet",
+        sorobanRpcUrl: "not-a-url",
+      });
+      expect(badUrl.ok).toBe(false);
+      expect(badUrl.status).toBe("error");
+      expect(badUrl.issue?.field).toBe("SOROBAN_RPC_URL");
+    });
   });
 });
 
@@ -305,6 +573,15 @@ describe("generated bindings (drift guard)", () => {
     }
 
     expect(typeof listResources).toBe("function");
+  });
+
+  it("includes deterministic contract version and ABI hash header in generated bindings", () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const generatedSource = readFileSync(path.join(testDir, "generated/index.ts"), "utf8");
+    expect(generatedSource).toMatch(/^\/\/ Code generated by scripts\/generate-bindings\.mjs/);
+    expect(generatedSource).toMatch(/^\/\/ Contract version: \d+\.\d+\.\d+/m);
+    expect(generatedSource).toMatch(/^\/\/ Schema version: \d+/m);
+    expect(generatedSource).toMatch(/^\/\/ ABI hash: sha256:[0-9a-f]{64}/m);
   });
 });
 

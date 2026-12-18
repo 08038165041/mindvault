@@ -25,6 +25,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { traceHeaders } from "./tracing.js";
 
 /** Prefix, so an ID is recognisable on sight in a mixed log. */
 const ID_PREFIX = "mv";
@@ -148,14 +149,35 @@ export function correlationSuffix(id: string | undefined = currentCorrelationId(
 }
 
 export const CORRELATION_HEADER = "x-request-id";
+export const CORRELATION_ID_HEADER = "x-correlation-id";
+
+function hasHeaderCaseInsensitive(existing: HeadersInit | undefined, name: string): boolean {
+  if (!existing) return false;
+  const target = name.toLowerCase();
+  if (existing instanceof Headers) {
+    return existing.has(target);
+  }
+  if (Array.isArray(existing)) {
+    return existing.some(([k]) => k.toLowerCase() === target);
+  }
+  if (typeof existing === "object") {
+    return Object.keys(existing).some((k) => k.toLowerCase() === target);
+  }
+  return false;
+}
 
 export function correlationHeaders(
   existing?: Record<string, string> | HeadersInit,
 ): Record<string, string> {
+  const out: Record<string, string> = {};
   const id = currentCorrelationId();
-  if (!id) return {};
-  if (existing && typeof existing === "object" && CORRELATION_HEADER in existing) {
-    return {};
+  if (id) {
+    if (!hasHeaderCaseInsensitive(existing, CORRELATION_HEADER)) {
+      out[CORRELATION_HEADER] = id;
+    }
+    if (!hasHeaderCaseInsensitive(existing, CORRELATION_ID_HEADER)) {
+      out[CORRELATION_ID_HEADER] = id;
+    }
   }
-  return { [CORRELATION_HEADER]: id };
+  return { ...out, ...traceHeaders(existing) };
 }

@@ -15,6 +15,7 @@ import {
 } from "./metrics.js";
 import { createMockFetch, mockEnabledFromEnv } from "./mock.js";
 import { initAuditLogging } from "./auditLog.js";
+import { correlationHeaders } from "./correlation.js";
 import { safeErrorMessage } from "./redaction.js";
 import { signMutatingHeaders } from "./requestSignature.js";
 import { type ResetScope } from "./resetGuard.js";
@@ -116,7 +117,11 @@ function httpRetryOptions(label: string) {
 function sorobanRpcFetch(init: RequestInit, label: string): Promise<Response> {
   const initWithUA: RequestInit = {
     ...init,
-    headers: { "User-Agent": USER_AGENT, ...(init.headers as Record<string, string> | undefined) },
+    headers: {
+      "User-Agent": USER_AGENT,
+      ...correlationHeaders(init.headers as Record<string, string> | undefined),
+      ...(init.headers as Record<string, string> | undefined),
+    },
   };
   return withRetry(
     () => fetchWithTimeout(httpFetch, SOROBAN_RPC_URL, initWithUA, "soroban", TIMEOUTS.soroban),
@@ -280,6 +285,7 @@ async function jsonFetchOnce(
   const baseHeaders: Record<string, string> = {
     "Content-Type": "application/json",
     "User-Agent": USER_AGENT,
+    ...correlationHeaders(init?.headers as Record<string, string> | undefined),
     ...(init?.headers as Record<string, string> | undefined),
   };
   const headers = signMutatingHeaders(url, method, baseHeaders, body);
@@ -304,6 +310,7 @@ async function jsonFetch(
   const baseHeaders: Record<string, string> = {
     "Content-Type": "application/json",
     "User-Agent": USER_AGENT,
+    ...correlationHeaders(init?.headers as Record<string, string> | undefined),
     ...(init?.headers as Record<string, string> | undefined),
   };
   const headers = signMutatingHeaders(url, method, baseHeaders, body);

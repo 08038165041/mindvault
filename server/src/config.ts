@@ -69,6 +69,17 @@ const envSchema = z.object({
   // pricing; override per model if you change OPENROUTER_MODEL.
   VERIFICATION_PROMPT_COST_PER_1M: z.coerce.number().nonnegative().default(3),
   VERIFICATION_COMPLETION_COST_PER_1M: z.coerce.number().nonnegative().default(15),
+  // OpenRouter resilience controls (#357): per-request AbortController timeout,
+  // bounded transient-error retries with jitter, and circuit breaker thresholds.
+  VERIFICATION_TIMEOUT_MS: z.coerce.number().int().min(100).default(15_000),
+  VERIFICATION_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
+  VERIFICATION_RETRY_BASE_MS: z.coerce.number().int().min(10).default(250),
+  VERIFICATION_CIRCUIT_FAILURE_THRESHOLD: z.coerce.number().int().min(1).default(5),
+  VERIFICATION_CIRCUIT_RESET_MS: z.coerce.number().int().min(1_000).default(30_000),
+
+  // Resumable paid downloads (#356): HMAC-signed short-lived access tokens.
+  DOWNLOAD_TOKEN_SECRET: z.string().min(16).optional(),
+  DOWNLOAD_TOKEN_TTL_SECONDS: z.coerce.number().int().min(10).max(86_400).default(900),
 
   // Rate limiting (verify-content + publish)
   RATE_LIMIT_VERIFY_IP_MAX: z.coerce.number().default(10),

@@ -8,6 +8,7 @@ import {
   resourceExists,
 } from "../services/registryClient.js";
 import { getLogger } from "../lib/logger.js";
+import { usdcToStroops } from "../utils/usdc.js";
 
 const WORKER_INTERVAL_MS = 60_000;
 const MAX_RETRY_ATTEMPTS = 3;
@@ -97,7 +98,7 @@ async function retryResource(resource: typeof resources.$inferSelect): Promise<v
       "re-attempting on-chain registration",
     );
 
-    const priceStroops = Math.round(parseFloat(resource.price) * 10_000_000);
+    const priceStroops = usdcToStroops(resource.price.trim());
     const metadata = JSON.stringify({
       title: resource.title,
       description: resource.description ?? "",
@@ -107,7 +108,7 @@ async function retryResource(resource: typeof resources.$inferSelect): Promise<v
     const tx = await registryClient.register({
       creator: registryKeypair.publicKey(),
       id: resource.id,
-      price: BigInt(priceStroops),
+      price: priceStroops,
       metadata,
       tags: [],
     });

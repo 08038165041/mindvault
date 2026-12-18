@@ -541,6 +541,29 @@ export const TOOL_ARGUMENT_SPECS: Record<string, ToolArgumentSpec> = {
   mindvault_verify_install: {},
   mindvault_recover_catalog_cache: {},
   mindvault_wallet_balances: {},
+  mindvault_portfolio_health: {
+    minSpendableXlm: {
+      kind: "string",
+      pattern: /^\d+(?:\.\d{1,7})?$/,
+      patternHint: "a non-negative XLM decimal amount such as '1' or '2.5'",
+    },
+    minUsdcBalance: {
+      kind: "string",
+      pattern: /^\d+(?:\.\d{1,7})?$/,
+      patternHint: "a non-negative USDC decimal amount such as '5' or '10.00'",
+    },
+    maxConcurrency: {
+      kind: "integer",
+      min: 1,
+      max: 10,
+    },
+    profiles: {
+      kind: "string_array",
+      maxLength: 50,
+      pattern: /^[A-Za-z0-9._-]{1,64}$/,
+      patternHint: "valid profile names (1–64 chars: letters, digits, dot, dash, underscore)",
+    },
+  },
   mindvault_server_endpoints: {},
 };
 
@@ -1146,4 +1169,10 @@ export function requiredStringArray(args: ValidatedArgs, field: string): string[
     throw new Error(`Internal validation error: ${field} was not validated as a string_array.`);
   }
   return value as string[];
+}
+
+/** Read an optional validated string array argument. */
+export function optionalStringArray(args: ValidatedArgs, field: string): string[] | undefined {
+  const value = args[field];
+  return Array.isArray(value) ? (value as string[]) : undefined;
 }

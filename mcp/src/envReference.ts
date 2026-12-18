@@ -21,7 +21,7 @@
  * changes in code changes the generated reference in the same PR.
  */
 
-import { DEFAULT_MAX_AUTO_PAY_USDC } from "./paymentCeiling.js";
+import { DEFAULT_MAX_AUTO_PAY_USDC, DEFAULT_MAX_AUTO_FEE_STROOPS } from "./paymentCeiling.js";
 import { DEFAULT_PAID_CONFIRMATION_POLICY } from "./paidOperations.js";
 import { DEFAULT_MAINNET_MUTATION_POLICY } from "./mainnetGuardrails.js";
 import { DEFAULT_RETRY_POLICY } from "./retry.js";
@@ -31,6 +31,7 @@ import { DEFAULT_TOOL_DURATION_BUDGET_MS } from "./metrics.js";
 import { DEFAULT_COOLDOWN_MS, DEFAULT_MAX_ATTEMPTS } from "./rpcFailover.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES } from "./auditLogRotation.js";
 import { DEFAULT_CATALOG_CACHE_CONFIG } from "./catalogCache.js";
+import { DEFAULT_TRANSPORT_DEADLINE_MS } from "./timeoutBounds.js";
 
 /** One environment variable, as an operator reads it in a reference page. */
 export interface EnvVarDoc {
@@ -115,6 +116,28 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
     source: "mcp/src/config.ts",
   },
   {
+    name: "PLATFORM_WALLET_ADDRESS",
+    description:
+      "Platform (vault operator) wallet address reported alongside agent wallets by mindvault_wallet_balances.",
+    default: "unset — omitted from wallet balance summary",
+    source: "mcp/src/config.ts",
+  },
+  {
+    name: "MINDVAULT_NETWORK",
+    description:
+      "Network identifier written into generated MCP client config snippets by emitProfileClientConfig.",
+    default: "testnet",
+    values: ["testnet", "mainnet"],
+    source: "mcp/src/serverFactory.ts",
+  },
+  {
+    name: "MINDVAULT_ENTRYPOINT",
+    description:
+      "Entrypoint binary or script path embedded into generated MCP client config snippets.",
+    default: "mindvault-mcp",
+    source: "mcp/src/serverFactory.ts",
+  },
+  {
     name: "MINDVAULT_SOROBAN_RPC_URLS",
     description:
       "Comma-separated failover list of Soroban RPC endpoints in priority order. Overrides SOROBAN_RPC_URL when set.",
@@ -166,6 +189,13 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
     default: `${DEFAULT_MAX_AUTO_PAY_USDC} USDC`,
     source: "mcp/src/paymentCeiling.ts",
   },
+  {
+    name: "MINDVAULT_MAX_AUTO_FEE_STROOPS",
+    description:
+      "Maximum Stellar transaction fee in stroops allowed for sponsored or automatic registry mutations.",
+    default: `${DEFAULT_MAX_AUTO_FEE_STROOPS} (stroops)`,
+    source: "mcp/src/paymentCeiling.ts",
+  },
 
   // ── Catalog & cache ────────────────────────────────────────────────────────
   {
@@ -181,6 +211,14 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
       "Age past which an offline snapshot is withheld entirely. 0 keeps the pre-#573 behaviour of always serving, labelled when old. Clamped up to the TTL when set lower.",
     default: `${DEFAULT_CATALOG_CACHE_CONFIG.maxAgeMs} (never withhold)`,
     source: "mcp/src/catalogCache.ts",
+  },
+  {
+    name: "MINDVAULT_CATALOG_CACHE_BYPASS",
+    description:
+      "Default cache-bypass policy for catalog browse, search, and preview reads when bypassCache is omitted.",
+    default: "false",
+    values: ["1", "true", "0", "false"],
+    source: "mcp/src/catalogCacheBypass.ts",
   },
   {
     name: "MINDVAULT_PREVIEW_MAX_BYTES",
@@ -201,6 +239,19 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
     description: "Path of the purchase-receipt file mindvault_buy appends to.",
     default: "~/.mindvault/purchases.json",
     source: "mcp/src/purchaseHistory.ts",
+  },
+  {
+    name: "MINDVAULT_PURCHASES_EPOCH",
+    description:
+      "Optional epoch identifier recorded on local purchase receipts to prevent cross-wallet history mixing after resets.",
+    default: "unset (empty string)",
+    source: "mcp/src/purchaseHistory.ts",
+  },
+  {
+    name: "MINDVAULT_RESOURCE_HISTORY_FILE",
+    description: "Path of the JSON Lines file storing local resource lifecycle history events.",
+    default: "~/.mindvault/resource-history.jsonl",
+    source: "mcp/src/resourceHistory.ts",
   },
 
   // ── Timeouts & retries ─────────────────────────────────────────────────────
@@ -245,6 +296,13 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
     source: "mcp/src/metrics.ts",
   },
   {
+    name: "MINDVAULT_TRANSPORT_DEADLINE_MS",
+    description:
+      "Effective MCP client transport request deadline validated against service and per-tool timeout budgets; 0 disables the check.",
+    default: `${DEFAULT_TRANSPORT_DEADLINE_MS} (ms)`,
+    source: "mcp/src/timeoutBounds.ts",
+  },
+  {
     name: "MINDVAULT_RETRY_ATTEMPTS",
     description:
       "Total attempts (including the first) for idempotent calls. 1 disables retrying. Never applies to payments.",
@@ -279,6 +337,21 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
     default: "unset (disabled)",
     values: ["1", "true", "yes", "on"],
     source: "mcp/src/metrics.ts",
+  },
+  {
+    name: "MINDVAULT_METRICS_EXPORT_CONSOLE",
+    description:
+      "Mirror opt-in tool metrics to stderr as OTLP/JSON on each tool call when MINDVAULT_METRICS is enabled.",
+    default: "unset (disabled)",
+    values: ["1", "true", "yes", "on"],
+    source: "mcp/src/metrics.ts",
+  },
+  {
+    name: "MCP_LOG_LEVEL",
+    description: "Minimum severity level for stderr diagnostics emitted by the MCP logger.",
+    default: "info",
+    values: ["debug", "info", "warn", "error"],
+    source: "mcp/src/logger.ts",
   },
   {
     name: "MINDVAULT_AUDIT_LOG",
