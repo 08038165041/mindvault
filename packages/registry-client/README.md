@@ -34,13 +34,33 @@ For write calls (`register`, `set_price`, `update_metadata`, `transfer_ownership
 
 ## Regenerating bindings
 
-Bindings are produced from the **deployed** contract on testnet. After a new deploy, run from the repo root:
+Bindings are produced deterministically by `scripts/generate-bindings.mjs` and written to `src/generated/index.ts`. Every generated file starts with a metadata header recording the contract crate version, resource schema version, and SHA-256 ABI hash, followed by Prettier-formatted TypeScript (`prettier.config.js`).
+
+From the repo root, regenerate from the **deployed** contract on testnet:
 
 ```bash
 pnpm contract:bindings
 ```
 
-This writes fresh code into `src/generated/`. Commit the result so reviewers see the diff.
+Or generate directly from a locally built contract WASM (preferred when modifying `contract/contracts/vault-registry`):
+
+```bash
+CONTRACT_WASM=contract/target/wasm32v1-none/release/vault_registry.wasm pnpm contract:bindings
+```
+
+Verify zero drift against the committed bindings (exits non-zero if formatting or the contract ABI changed):
+
+```bash
+pnpm contract:bindings:check
+```
+
+To verify formatting and ABI-hash integrity offline without invoking the Stellar CLI:
+
+```bash
+node scripts/generate-bindings.mjs --check --input packages/registry-client/src/generated/index.ts
+```
+
+Never hand-edit `src/generated/index.ts`; always re-run `pnpm contract:bindings` and commit the resulting diff.
 
 ## Why a separate package?
 

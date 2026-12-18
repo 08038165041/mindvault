@@ -53,6 +53,7 @@
   },
   "devDependencies": {
     "@types/node": "^25.9.9",
+    "@vitest/coverage-v8": "^4.1.12",
     "prettier": "^3.10.1",
     "tsx": "^4.23.15",
     "typescript": "^6.0.2",

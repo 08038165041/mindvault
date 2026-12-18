@@ -3,6 +3,7 @@ node_modules/
 
 # Builds
 dist/
+coverage/
 web/stats.html
 target/
 *.wasm
