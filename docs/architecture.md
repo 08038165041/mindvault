@@ -150,6 +150,23 @@ Commit the updated `packages/registry-client/src/generated/index.ts` so all cons
 
 ---
 
+## Architecture Decision Records (ADRs)
+
+| ADR                                                                                                     | Status     | Scope                                                                                                                                                                                              |
+| ------------------------------------------------------------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [x402 Facilitator Settlement & Direct P2P USDC Flow](adr-x402-settlement-architecture.md)               | Accepted   | Non-custodial facilitator verify/settle boundary and direct buyer → creator USDC flow                                                                                                              |
+| [Hybrid Postgres + Soroban Source-of-Truth & Conflict Resolution](adr-hybrid-db-soroban-consistency.md) | Accepted   | Domain ownership split, `dynamicPaywall` fail-closed `409`/`503` checks, event sync, and reconciliation                                                                                            |
+| [SEP-43 Browser Wallet Signing & Multi-Wallet Client Architecture](adr-sep43-browser-signing.md)        | Accepted   | Freighter SEP-43 signing, prepare/submit XDR endpoints, and non-custodial client flows                                                                                                             |
+| [Registry-Level Fee / Royalty Configuration](adr-fee-config.md)                                         | Accepted   | Singleton `FeeConfig`, 50% fee ceiling, reserve-price floor, and `setfee` event                                                                                                                    |
+| [Owner Index Repair Strategy](index-repair.md)                                                          | Accepted   | Canonical `Resource` storage vs derived `Index`/`Count` repair (`repair_index`, `repair_index_chunk`)                                                                                              |
+| [Tag Index Repair Design](tag-index-repair-design.md)                                                   | Accepted   | On-chain `TagIndex` rebuild (`repair_tag_index`) and tag validation invariants                                                                                                                     |
+| [Delist Strategy: Off-Chain vs Contract Method](delist-strategy-decision.md)                            | Accepted   | Dual DB + best-effort on-chain delisting and `emdelist` moderation events                                                                                                                          |
+| [Refund and Escrow Mechanisms](adr-refund-escrow-mechanism.md)                                          | Proposed   | Evaluation of direct settlement, on-chain escrow, and partial refund pools                                                                                                                         |
+| [Time-Limited Access Leases](adr-time-limited-access-leases.md)                                         | Proposed   | Windowed access lease semantics and storage trade-offs                                                                                                                                             |
+| [Vault Registry Emergency Pause Decision](contract-registry-pause-decision.md)                          | Superseded | Historical v1 spike against pausing; superseded by `set_paused`, `set_paused_until`, and `set_payments_paused` in `vault-registry` (see [Incident Response Runbook](incident-response-runbook.md)) |
+
+---
+
 ## Further reading
 
 - [End-to-End Security Threat Model](security-threat-model.md) — STRIDE analysis, trust boundaries, and key-compromise blast radius across all subsystems
@@ -157,6 +174,8 @@ Commit the updated `packages/registry-client/src/generated/index.ts` so all cons
 - [x402 protocol spec](https://www.x402.org/)
 - [x402 buy/pay sequence diagram](x402-sequence-diagram.md) — step-by-step walkthrough of the payment flow
 - [Soroban contract source](../contract/contracts/vault-registry/)
+- [SDK Integration Guide](sdk-integration-guide.md) — TypeScript recipes for `@mindvault/registry-client`
+- [Incident Response Runbook](incident-response-runbook.md) — emergency pause, key rotation, ledger rewind, and failover
 - [Reconciliation runbook](reconciliation.md) — detecting drift between the server DB and the on-chain registry
 - [Owner index repair ADR](index-repair.md) — repairing the on-chain pagination index if it drifts from `Resource` storage
 - [Tag index repair design](tag-index-repair-design.md) — the repair contract a future on-chain tag index must satisfy

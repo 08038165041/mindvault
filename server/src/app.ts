@@ -1,7 +1,7 @@
 import express, { type Express, type Request, type Response, type NextFunction } from "express";
 import compression from "compression";
 import { config } from "./config.js";
-import { corsMiddleware } from "./cors.js";
+import { CorsOriginError, corsMiddleware } from "./cors.js";
 import { securityHeaders } from "./middleware/security.js";
 import { getLogger } from "./lib/logger.js";
 import { requestContextMiddleware } from "./middleware/requestContext.js";
@@ -22,11 +22,29 @@ export function createApp(): Express {
   const app = express();
 
   app.use(securityHeaders());
-  app.use(compression());
+  app.use(
+    compression({
+      filter: (req, res) => {
+        // Never compress byte-range or streaming file downloads — compression
+        // alters Content-Length and breaks HTTP 206 Partial Content resume.
+        if (req.headers.range || res.getHeader("Accept-Ranges") || res.statusCode === 206) {
+          return false;
+        }
+        return compression.filter(req, res);
+      },
+    }),
+  );
   app.use(corsMiddleware());
   app.use(requestContextMiddleware);
   app.use(inFlightMiddleware);
-  app.use(express.json({ limit: config.MAX_JSON_BODY_SIZE }));
+  app.use(
+    express.json({
+      limit: config.MAX_JSON_BODY_SIZE,
+      verify: (req, _res, buf) => {
+        (req as Request).rawBody = Buffer.from(buf);
+      },
+    }),
+  );
   app.use(requestTimeout(config.REQUEST_TIMEOUT_MS));
   app.use(requestDurationMiddleware);
 
@@ -44,6 +62,10 @@ export function createApp(): Express {
 
   // Global error handler
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof CorsOriginError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     getLogger().error({ err, event: "unhandled_error" }, "unhandled error");
     captureServerException(err);
     res.status(500).json({ error: "Internal server error" });

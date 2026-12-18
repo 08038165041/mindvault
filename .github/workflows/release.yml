@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+permissions: {}
 
 jobs:
   release-please:
@@ -25,6 +26,8 @@ jobs:
     steps:
       - id: release
         uses: google-github-actions/release-please-action@v4
+    steps:
+      - uses: google-github-actions/release-please-action@e4dc86ba9405554aeba3c6bb2d169500e7d3b4ee # v4.1.1
         with:
           release-type: node
           package-name: mindvault

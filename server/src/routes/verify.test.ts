@@ -67,6 +67,7 @@ vi.mock("../middleware/validate.js", () => ({
 }));
 
 import verifyRouter from "./verify.js";
+import { VerificationServiceError } from "../lib/verificationErrors.js";
 
 function createTestApp() {
   const app = express();
@@ -182,6 +183,47 @@ describe("POST /verify-content — AI content verification endpoint", () => {
     expect(res.status).toBe(200);
     expect(res.body.isOriginal).toBe(false);
     expect(res.body.confidence).toBe(0);
+  });
+
+  it("returns 504 when OpenRouter verification times out", async () => {
+    mockCheckOriginality.mockRejectedValue(
+      new VerificationServiceError(
+        "AI verification request timed out after 15000ms",
+        504,
+        "verification_timeout",
+      ),
+    );
+
+    const res = await request(createTestApp())
+      .post("/verify-content")
+      .send({ content: "slow request" });
+
+    expect(res.status).toBe(504);
+    expect(res.body).toMatchObject({
+      error: "verification_timeout",
+      message: expect.stringContaining("timed out"),
+    });
+  });
+
+  it("returns 503 with Retry-After when OpenRouter circuit breaker is open", async () => {
+    mockCheckOriginality.mockRejectedValue(
+      new VerificationServiceError(
+        "AI verification service is temporarily unavailable (circuit breaker open)",
+        503,
+        "verification_circuit_open",
+        { retryAfterSeconds: 30 },
+      ),
+    );
+
+    const res = await request(createTestApp())
+      .post("/verify-content")
+      .send({ content: "circuit open request" });
+
+    expect(res.status).toBe(503);
+    expect(res.headers["retry-after"]).toBe("30");
+    expect(res.body).toMatchObject({
+      error: "verification_circuit_open",
+    });
   });
 });
 

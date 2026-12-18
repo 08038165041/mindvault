@@ -9,6 +9,7 @@
 import { redactSecrets, redactObject } from "./redaction.js";
 import { createRotatingWriter, type RotatingJsonlWriter } from "./auditLogRotation.js";
 import { currentCorrelationId } from "./correlation.js";
+import { currentTraceContext } from "./tracing.js";
 
 export interface AuditLogEntry {
   timestamp: string;
@@ -18,6 +19,10 @@ export interface AuditLogEntry {
    * that does not exist.
    */
   correlationId?: string;
+  /** W3C 32-hex distributed trace ID for the active tool invocation (#433). */
+  traceId?: string;
+  /** W3C 16-hex span ID for the active span (#433). */
+  spanId?: string;
   toolName: string;
   status: "start" | "success" | "error";
   duration?: number;
@@ -34,6 +39,10 @@ export interface NetworkAuditLog {
   timestamp: string;
   /** The tool call this request was made under (#572). */
   correlationId?: string;
+  /** W3C 32-hex distributed trace ID for the active tool invocation (#433). */
+  traceId?: string;
+  /** W3C 16-hex span ID for the active span (#433). */
+  spanId?: string;
   method: "GET" | "POST" | "PUT" | "DELETE";
   endpoint: string;
   status: number;
@@ -114,7 +123,13 @@ function formatTimestamp(): string {
  */
 function withCorrelation<T extends AuditLogEntry | NetworkAuditLog>(entry: T): T {
   const correlationId = currentCorrelationId();
-  return correlationId ? { ...entry, correlationId } : entry;
+  const trace = currentTraceContext();
+  if (!correlationId && !trace) return entry;
+  return {
+    ...entry,
+    ...(correlationId ? { correlationId } : {}),
+    ...(trace ? { traceId: trace.traceId, spanId: trace.spanId } : {}),
+  };
 }
 
 /**

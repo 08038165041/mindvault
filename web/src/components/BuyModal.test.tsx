@@ -1,13 +1,29 @@
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { BuyModal } from "./BuyModal.js";
-import { useBuyResource } from "../hooks/useBuyResource.js";
+import {
+  canTransitionBuyStatus,
+  useBuyResource,
+  type BuyState,
+} from "../hooks/useBuyResource.js";
+import { PurchaseError, type PurchasePhase, type PurchaseResult } from "../lib/x402Buy.js";
 
-vi.mock("../hooks/useBuyResource.js", () => ({
-  useBuyResource: vi.fn(),
+const mockCheckNetwork = vi.fn();
+const mockPurchaseResource = vi.fn();
+
+vi.mock("../hooks/useNetworkCheck.js", () => ({
+  checkNetwork: (...args: unknown[]) => mockCheckNetwork(...args),
 }));
+
+vi.mock("../lib/x402Buy.js", async () => {
+  const actual = await vi.importActual<typeof import("../lib/x402Buy.js")>("../lib/x402Buy.js");
+  return {
+    ...actual,
+    purchaseResource: (...args: unknown[]) => mockPurchaseResource(...args),
+  };
+});
 
 const defaultProps = {
   resourceTitle: "Premium Dataset",
@@ -18,19 +34,10 @@ const defaultProps = {
   onCopyUrl: vi.fn(),
 };
 
-describe("BuyModal", () => {
-  const mockBuy = vi.fn();
-  const mockReset = vi.fn();
-
+describe("BuyModal & useBuyResource (#219, #369)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(useBuyResource).mockReturnValue({
-      status: "idle",
-      result: null,
-      error: null,
-      buy: mockBuy,
-      reset: mockReset,
-    });
+    mockCheckNetwork.mockResolvedValue(null);
   });
 
   it("renders confirm step with resource details and disabled pay without wallet", () => {
@@ -44,73 +51,242 @@ describe("BuyModal", () => {
     expect(screen.getByText(/connect your freighter wallet/i)).toBeInTheDocument();
   });
 
-  it("starts purchase when wallet is connected and pay is clicked", async () => {
+  it("rapid double-clicking the Buy button triggers only one 402 + signing flow", async () => {
+    let resolvePurchase!: (val: PurchaseResult) => void;
+    mockPurchaseResource.mockImplementation(
+      (_url: string, _addr: string, opts?: { onPhaseChange?: (p: PurchasePhase) => void }) => {
+        opts?.onPhaseChange?.("requesting_402");
+        return new Promise<PurchaseResult>((resolve) => {
+          resolvePurchase = resolve;
+        });
+      },
+    );
+
+    render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
+
+    const payBtn = screen.getByRole("button", { name: /pay 1\.50 usdc/i });
+    fireEvent.click(payBtn);
+    fireEvent.click(payBtn);
+
+    await waitFor(() => {
+      expect(mockPurchaseResource).toHaveBeenCalledTimes(1);
+    });
+    expect(mockCheckNetwork).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveAttribute("data-phase", "requesting_402");
+
+    await act(async () => {
+      resolvePurchase({
+        url: "https://example.com/resource",
+        explorerUrl: "https://stellar.expert/explorer/testnet/tx/abc",
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/payment successful/i)).toBeInTheDocument();
+    });
+  });
+
+  it("walks through requesting_402 -> awaiting_signature -> settling -> settled and blocks close while signing", async () => {
+    let emitPhase!: (phase: PurchasePhase) => void;
+    let resolvePurchase!: (val: PurchaseResult) => void;
+
+    mockPurchaseResource.mockImplementation(
+      (_url: string, _addr: string, opts?: { onPhaseChange?: (p: PurchasePhase) => void }) => {
+        emitPhase = (p) => opts?.onPhaseChange?.(p);
+        emitPhase("requesting_402");
+        return new Promise<PurchaseResult>((resolve) => {
+          resolvePurchase = resolve;
+        });
+      },
+    );
+
     const user = userEvent.setup();
     render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
 
     await user.click(screen.getByRole("button", { name: /pay 1\.50 usdc/i }));
-    expect(mockBuy).toHaveBeenCalledWith(defaultProps.accessUrl);
-  });
-
-  it("shows paying state and blocks close while payment is in flight", async () => {
-    vi.mocked(useBuyResource).mockReturnValue({
-      status: "paying",
-      result: null,
-      error: null,
-      buy: mockBuy,
-      reset: mockReset,
+    await waitFor(() => {
+      expect(screen.getByText(/requesting x402 payment challenge/i)).toBeInTheDocument();
     });
-
-    const user = userEvent.setup();
-    render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
-
-    expect(screen.getByRole("status")).toHaveAttribute("aria-busy", "true");
     expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
 
+    await act(async () => {
+      emitPhase("awaiting_signature");
+    });
+    expect(screen.getByText(/approve the usdc authorization in freighter/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
+
+    // Escape should not close while awaiting signature
     await user.keyboard("{Escape}");
     expect(defaultProps.onClose).not.toHaveBeenCalled();
-  });
 
-  it("shows success state with explorer link", () => {
-    vi.mocked(useBuyResource).mockReturnValue({
-      status: "success",
-      result: {
+    await act(async () => {
+      emitPhase("settling");
+    });
+    expect(screen.getByText(/waiting for stellar settlement/i)).toBeInTheDocument();
+
+    await act(async () => {
+      resolvePurchase({
         url: "https://example.com/resource",
         explorerUrl: "https://stellar.expert/explorer/testnet/tx/abc",
-      },
-      error: null,
-      buy: mockBuy,
-      reset: mockReset,
+      });
     });
 
-    render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
-
-    expect(screen.getByText(/payment successful/i)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText(/payment successful/i)).toBeInTheDocument();
+    });
     expect(screen.getByRole("link", { name: /open resource/i })).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: /view transaction on stellar explorer/i }),
     ).toHaveAttribute("href", "https://stellar.expert/explorer/testnet/tx/abc");
   });
 
-  it("shows error state with retry", async () => {
-    vi.mocked(useBuyResource).mockReturnValue({
-      status: "error",
-      result: null,
-      error: "Wallet rejected the payment",
-      buy: mockBuy,
-      reset: mockReset,
-    });
+  it("surfaces clear recovery instructions if user attempts to close mid-settlement", async () => {
+    let emitPhase!: (phase: PurchasePhase) => void;
+    let capturedSignal: AbortSignal | undefined;
+
+    mockPurchaseResource.mockImplementation(
+      (
+        _url: string,
+        _addr: string,
+        opts?: { signal?: AbortSignal; onPhaseChange?: (p: PurchasePhase) => void },
+      ) => {
+        capturedSignal = opts?.signal;
+        emitPhase = (p) => opts?.onPhaseChange?.(p);
+        emitPhase("requesting_402");
+        return new Promise<PurchaseResult>(() => {
+          // Intentionally unresolved to simulate long-running settlement.
+        });
+      },
+    );
 
     const user = userEvent.setup();
     render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
 
-    expect(screen.getByText("Wallet rejected the payment")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /try again/i }));
-    expect(mockBuy).toHaveBeenCalledWith(defaultProps.accessUrl);
+    await user.click(screen.getByRole("button", { name: /pay 1\.50 usdc/i }));
+    await waitFor(() => expect(mockPurchaseResource).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      emitPhase("awaiting_signature");
+      emitPhase("settling");
+    });
+
+    // Attempting to close via Escape shows recovery instructions instead of closing immediately
+    await user.keyboard("{Escape}");
+    expect(defaultProps.onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/settlement is already in progress/i);
+    expect(screen.getByRole("alert")).toHaveTextContent(/stellar explorer/i);
+
+    // Keep waiting dismisses the warning
+    await user.click(screen.getByRole("button", { name: /keep waiting/i }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // Pressing Close again and choosing Close anyway aborts the controller and closes the modal
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    await user.click(screen.getByRole("button", { name: /close anyway/i }));
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(defaultProps.onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("closes on backdrop click and restores focus behavior via close button", async () => {
+  it("aborts safely when Cancel purchase is clicked before settlement", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    mockPurchaseResource.mockImplementation(
+      (
+        _url: string,
+        _addr: string,
+        opts?: { signal?: AbortSignal; onPhaseChange?: (p: PurchasePhase) => void },
+      ) => {
+        capturedSignal = opts?.signal;
+        opts?.onPhaseChange?.("awaiting_signature");
+        return new Promise<PurchaseResult>((_resolve, reject) => {
+          opts?.signal?.addEventListener("abort", () => {
+            reject(new PurchaseError("Purchase was cancelled.", undefined, "ABORTED"));
+          });
+        });
+      },
+    );
+
     const user = userEvent.setup();
+    render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
+
+    await user.click(screen.getByRole("button", { name: /pay 1\.50 usdc/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /cancel purchase/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole("button", { name: /cancel purchase/i }));
+    expect(capturedSignal?.aborted).toBe(true);
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/no funds were charged/i);
+    });
+  });
+
+  it("aborts with actionable network mismatch error when Freighter is on the wrong network", async () => {
+    mockCheckNetwork.mockResolvedValue(
+      "Network mismatch: your wallet is on a different network. Switch Freighter to Stellar Testnet before signing.",
+    );
+
+    const user = userEvent.setup();
+    render(<BuyModal {...defaultProps} walletAddress="GWALLET123" />);
+
+    await user.click(screen.getByRole("button", { name: /pay 1\.50 usdc/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/switch freighter to stellar testnet/i);
+    });
+    expect(mockPurchaseResource).not.toHaveBeenCalled();
+
+    // Retry works after fixing network
+    mockCheckNetwork.mockResolvedValue(null);
+    mockPurchaseResource.mockResolvedValue({ url: "https://example.com/resource" });
+    await user.click(screen.getByRole("button", { name: /try again/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/payment successful/i)).toBeInTheDocument();
+    });
+  });
+
+  it("aborts an in-flight purchase if the connected wallet address switches mid-flight", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    mockPurchaseResource.mockImplementation(
+      (
+        _url: string,
+        _addr: string,
+        opts?: { signal?: AbortSignal; onPhaseChange?: (p: PurchasePhase) => void },
+      ) => {
+        capturedSignal = opts?.signal;
+        opts?.onPhaseChange?.("awaiting_signature");
+        return new Promise<PurchaseResult>(() => {});
+      },
+    );
+
+    const { result, rerender } = renderHook<BuyState, { addr: string | null }>(
+      ({ addr }) => useBuyResource(addr),
+      { initialProps: { addr: "GWALLET_A" } },
+    );
+
+    act(() => {
+      void result.current.buy("https://api.example.com/resources/abc");
+    });
+
+    await waitFor(() => {
+      expect(result.current.status).toBe("awaiting_signature");
+    });
+
+    // Switch Freighter account mid-flight
+    rerender({ addr: "GWALLET_B" });
+
+    await waitFor(() => {
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(result.current.status).toBe("failed");
+      expect(result.current.errorCode).toBe("WALLET_MISMATCH");
+      expect(result.current.error).toMatch(/wallet account changed/i);
+    });
+  });
+
+  it("closes on Close button click and copies access URL via fallback button", async () => {
+    const user = userEvent.setup();
+    const onCopyUrl = vi.fn();
 
     const Trigger = () => {
       const [open, setOpen] = React.useState(false);
@@ -118,29 +294,36 @@ describe("BuyModal", () => {
         <div>
           <button onClick={() => setOpen(true)}>Open Buy</button>
           {open && (
-            <BuyModal {...defaultProps} walletAddress="GWALLET123" onClose={() => setOpen(false)} />
+            <BuyModal
+              {...defaultProps}
+              walletAddress="GWALLET123"
+              onCopyUrl={onCopyUrl}
+              onClose={() => setOpen(false)}
+            />
           )}
         </div>
       );
     };
 
     render(<Trigger />);
-    const trigger = screen.getByRole("button", { name: /open buy/i });
-    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: /open buy/i }));
+
+    await user.click(screen.getByRole("button", { name: /copy access url instead/i }));
+    expect(onCopyUrl).toHaveBeenCalledWith(defaultProps.accessUrl);
 
     await user.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
-    expect(mockReset).toHaveBeenCalled();
   });
 
-  it("copies access URL via fallback button", async () => {
-    const user = userEvent.setup();
-    const onCopyUrl = vi.fn();
-    render(<BuyModal {...defaultProps} walletAddress={null} onCopyUrl={onCopyUrl} />);
-
-    await user.click(screen.getByRole("button", { name: /copy access url instead/i }));
-    expect(onCopyUrl).toHaveBeenCalledWith(defaultProps.accessUrl);
+  it("enforces valid explicit state machine transitions", () => {
+    expect(canTransitionBuyStatus("idle", "requesting_402")).toBe(true);
+    expect(canTransitionBuyStatus("requesting_402", "awaiting_signature")).toBe(true);
+    expect(canTransitionBuyStatus("awaiting_signature", "settling")).toBe(true);
+    expect(canTransitionBuyStatus("settling", "settled")).toBe(true);
+    expect(canTransitionBuyStatus("settling", "failed")).toBe(true);
+    expect(canTransitionBuyStatus("idle", "settled")).toBe(false);
+    expect(canTransitionBuyStatus("idle", "settling")).toBe(false);
   });
 });

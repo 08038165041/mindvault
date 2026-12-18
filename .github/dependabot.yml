@@ -16,12 +16,18 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
 
-  # Enable version updates for GitHub Actions
+  # Enable version updates for GitHub Actions (keeps 40-char SHA pins current)
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
       day: "monday"
+    commit-message:
+      prefix: "ci"
+      include: "scope"
+    labels:
+      - "area: ci"
+      - "type: security"
     groups:
       github-actions:
         patterns:

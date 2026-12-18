@@ -39,6 +39,7 @@ import {
   LEASE_BUY_OUTPUT_SCHEMA,
   LEASE_STATUS_OUTPUT_SCHEMA,
   PENDING_TRANSFER_OUTPUT_SCHEMA,
+  PORTFOLIO_HEALTH_OUTPUT_SCHEMA,
   PREVIEW_OUTPUT_SCHEMA,
   PUBLISH_BUY_OUTPUT_SCHEMA,
   PUBLISH_BATCH_OUTPUT_SCHEMA,
@@ -175,6 +176,50 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     outputSchema: WALLET_BALANCES_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
     annotations: {
       title: "Wallet Balances",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_portfolio_health",
+    description:
+      "Inspect all configured local agent profiles for account existence, Stellar XLM base/subentry reserve runway (spendable = balance - (2 + subentry_count) * base_reserve), USDC trustline presence, and low-balance warnings. Runs Horizon queries with bounded concurrency and per-profile error isolation, returning actionable remediation hints (such as Friendbot funding on testnet or adding a USDC trustline). Read-only; secrets are never returned.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        minSpendableXlm: {
+          type: "string",
+          description:
+            "Minimum spendable XLM above Stellar reserve before flagging a low-runway warning (decimal string, default '1').",
+          examples: ["1", "2.5", "5"],
+        },
+        minUsdcBalance: {
+          type: "string",
+          description:
+            "Minimum USDC balance before flagging a low-USDC warning (decimal string, default '5').",
+          examples: ["5", "10.00", "25"],
+        },
+        maxConcurrency: {
+          type: "integer",
+          description: "Maximum concurrent Horizon account requests in flight (1–10, default 4).",
+          minimum: 1,
+          maximum: 10,
+          examples: [4, 2],
+        },
+        profiles: {
+          type: "array",
+          description:
+            "Optional list of specific local profile names to check. Omit to inspect every configured profile.",
+          items: { type: "string" },
+          examples: [["default", "buyer"]],
+        },
+      },
+      required: [],
+    },
+    outputSchema: PORTFOLIO_HEALTH_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Portfolio Health",
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
