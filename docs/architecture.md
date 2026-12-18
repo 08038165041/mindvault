@@ -169,6 +169,8 @@ Commit the updated `packages/registry-client/src/generated/index.ts` so all cons
 
 ## Further reading
 
+- [End-to-End Security Threat Model](security-threat-model.md) — STRIDE analysis, trust boundaries, and key-compromise blast radius across all subsystems
+- [Security Policy](../SECURITY.md) — vulnerability disclosure and operational security practices
 - [x402 protocol spec](https://www.x402.org/)
 - [x402 buy/pay sequence diagram](x402-sequence-diagram.md) — step-by-step walkthrough of the payment flow
 - [Soroban contract source](../contract/contracts/vault-registry/)
