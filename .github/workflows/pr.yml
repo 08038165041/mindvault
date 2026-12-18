@@ -137,6 +137,7 @@ jobs:
       - run: pnpm --filter @mindvault/mcp check-tool-docs
       - run: pnpm --filter @mindvault/mcp smoke:install
       - run: node --test scripts/*.test.mjs
+      - run: pnpm --filter @mindvault/mcp test:stdio
       - run: pnpm test
 
   contract-ci:

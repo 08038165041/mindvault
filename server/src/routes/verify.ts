@@ -5,6 +5,7 @@ import { eq, desc, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { resources, verifications } from "../db/schema.js";
 import { checkOriginality } from "../services/verificationService.js";
+import { isVerificationServiceError } from "../lib/verificationErrors.js";
 
 import { config } from "../config.js";
 import { getLogger } from "../lib/logger.js";
@@ -39,7 +40,31 @@ router.post(
   async (req, res) => {
     const { content, resourceId } = req.body;
 
-    const result = await checkOriginality(content, "text");
+    let result;
+    try {
+      result = await checkOriginality(content, "text");
+    } catch (err) {
+      if (isVerificationServiceError(err)) {
+        getLogger().warn(
+          {
+            event: "verification_upstream_error",
+            resourceId: resourceId ?? null,
+            code: err.code,
+            statusCode: err.statusCode,
+          },
+          err.message,
+        );
+        if (err.retryAfterSeconds !== undefined) {
+          res.setHeader("Retry-After", String(err.retryAfterSeconds));
+        }
+        res.status(err.statusCode).json({
+          error: err.code,
+          message: err.message,
+        });
+        return;
+      }
+      throw err;
+    }
     const { usage } = result;
 
     // Structured usage log so verification spend is visible (#283). No content

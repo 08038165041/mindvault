@@ -4,6 +4,11 @@
  * Exposes vault tools to AI agents via the Model Context Protocol.
  */
 
+// Must be imported first — before any SDK or server module initializes — so
+// console.log/info/warn and stray stdout writes cannot corrupt JSON-RPC framing (#436).
+import "./stdioGuard.js";
+import { installStdioGuard } from "./stdioGuard.js";
+
 import {
   checkContractBindings,
   createRegistryClient,
@@ -103,12 +108,13 @@ import { exportReceiptsToolWithTimeout } from "./receipts.js";
 import { normalizeToolResult, outcomeText, type ToolOutcome } from "./toolResult.js";
 import { advertisedTools, outputSchemaFor } from "./toolSurface.js";
 import { dryRunPublish, dryRunBuy, type DryRunPublishLive } from "./dryRun.js";
-import { initAuditLogging } from "./auditLog.js";
+import { initAuditLogging, logToolError, logToolStart, logToolSuccess } from "./auditLog.js";
 import { REGISTRY_LIST_DEFAULT_LIMIT, REGISTRY_LIST_DEFAULT_START } from "./registryPagination.js";
 import {
   flag,
   optionalInt,
   optionalString,
+  optionalStringArray,
   requiredString,
   requiredTagArray,
   TOOL_ARGUMENT_SPECS,
@@ -147,7 +153,19 @@ import {
 } from "./resourceSubscriptionTool.js";
 import { type ApiResponse } from "./apiResponse.js";
 import { safeErrorMessage, safeLog } from "./redaction.js";
-import { correlationHeaders, currentCorrelationId, withNewCorrelationId } from "./correlation.js";
+import {
+  attachCorrelationId,
+  correlationHeaders,
+  currentCorrelationId,
+  withNewCorrelationId,
+} from "./correlation.js";
+import { attachTraceContext, traceSuffix, withTracedSpan } from "./tracing.js";
+import {
+  evaluatePortfolioHealth,
+  formatPortfolioHealthReport,
+  type HorizonAccountLookupResult,
+  type HorizonAccountRecord,
+} from "./portfolioHealth.js";
 import {
   assertAutoPaymentWithinCeiling,
   assertTransactionFeeWithinCeiling,
@@ -375,6 +393,7 @@ function sorobanRpcFetch(init: RequestInit, label: string): Promise<Response> {
     headers: {
       "User-Agent": USER_AGENT,
       ...correlationHeaders(init.headers as Record<string, string> | undefined),
+      ...(init.headers as Record<string, string> | undefined),
     },
   };
   return withRetry(
@@ -644,6 +663,7 @@ async function checkDependency(
     headers: {
       "User-Agent": USER_AGENT,
       ...correlationHeaders(init?.headers as Record<string, string> | undefined),
+      ...(init?.headers as Record<string, string> | undefined),
     },
   };
   try {
@@ -1006,6 +1026,7 @@ async function rawJsonFetchOnce(url: string, init?: RequestInit): Promise<ApiRes
     "Content-Type": "application/json",
     "User-Agent": USER_AGENT,
     ...correlationHeaders(init?.headers as Record<string, string> | undefined),
+    ...(init?.headers as Record<string, string> | undefined),
   };
   const headers = signMutatingHeaders(url, method, baseHeaders, body);
   const service = timeoutServiceForUrl(url);
@@ -1027,6 +1048,7 @@ async function jsonFetch(url: string, init?: RequestInit): Promise<ApiResponse<a
     "Content-Type": "application/json",
     "User-Agent": USER_AGENT,
     ...correlationHeaders(init?.headers as Record<string, string> | undefined),
+    ...(init?.headers as Record<string, string> | undefined),
   };
   const headers = signMutatingHeaders(url, method, baseHeaders, body);
 
@@ -1122,7 +1144,7 @@ async function getBalanceDetails(publicKey: string): Promise<BalanceDetails> {
         fetchWithTimeout(
           httpFetch,
           `${HORIZON_URL}/accounts/${publicKey}`,
-          { headers: { "User-Agent": USER_AGENT } },
+          { headers: { "User-Agent": USER_AGENT, ...correlationHeaders() } },
           "horizon",
           TIMEOUTS.horizon,
         ),
@@ -1926,6 +1948,77 @@ async function walletBalancesOutcome(): Promise<ToolOutcome> {
           : "No agent wallets configured.",
     },
   };
+}
+
+// ── Portfolio health & XLM reserve runway monitor (#434) ─────────────────────
+
+async function fetchHorizonAccountForPortfolio(
+  publicKey: string,
+): Promise<HorizonAccountLookupResult> {
+  const res = await withRetry(
+    () =>
+      fetchWithTimeout(
+        httpFetch,
+        `${HORIZON_URL}/accounts/${encodeURIComponent(publicKey)}`,
+        { headers: { "User-Agent": USER_AGENT, ...correlationHeaders() } },
+        "horizon",
+        TIMEOUTS.horizon,
+      ),
+    httpRetryOptions("GET horizon /accounts (portfolio health)"),
+  );
+
+  if (res.status === 404) {
+    return { exists: false };
+  }
+
+  if (!res.ok) {
+    throwHttpError({
+      operation: `Horizon error ${res.status}`,
+      source: "horizon",
+      status: res.status,
+      data: await res.text().catch(() => null),
+    });
+  }
+
+  const account = (await res.json()) as HorizonAccountRecord;
+  return { exists: true, account };
+}
+
+async function portfolioHealthOutcome(args: {
+  minSpendableXlm?: string;
+  minUsdcBalance?: string;
+  maxConcurrency?: number;
+  profiles?: string[];
+}): Promise<ToolOutcome> {
+  const usdcIssuer = getNetworkPreset(STELLAR_NETWORK).usdcClassicIssuer;
+  const report = await evaluatePortfolioHealth({
+    profiles,
+    activeProfile: activeProfileName,
+    network: STELLAR_NETWORK,
+    horizonUrl: HORIZON_URL,
+    usdcIssuer,
+    filterProfiles: args.profiles,
+    minSpendableXlm: args.minSpendableXlm,
+    minUsdcBalance: args.minUsdcBalance,
+    maxConcurrency: args.maxConcurrency,
+    fetchAccount: fetchHorizonAccountForPortfolio,
+  });
+
+  return {
+    text: formatPortfolioHealthReport(report),
+    structured: report as unknown as Record<string, unknown>,
+  };
+}
+
+export async function portfolioHealth(
+  args: {
+    minSpendableXlm?: string;
+    minUsdcBalance?: string;
+    maxConcurrency?: number;
+    profiles?: string[];
+  } = {},
+): Promise<string> {
+  return outcomeText(await portfolioHealthOutcome(args));
 }
 
 // ── Server endpoints (#890) ──────────────────────────────────────────────────
@@ -3618,16 +3711,19 @@ export async function pendingTransfer(resourceId: string): Promise<string> {
 
     const keyBase64 = ledgerKey.toXDR("base64");
 
-    const rpcRes = await fetch(SOROBAN_RPC_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "getLedgerEntries",
-        params: { keys: [keyBase64] },
-      }),
-    });
+    const rpcRes = await sorobanRpcFetch(
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "getLedgerEntries",
+          params: { keys: [keyBase64] },
+        }),
+      },
+      "POST soroban getLedgerEntries",
+    );
 
     if (rpcRes.ok) {
       const rpcData: any = await rpcRes.json();
@@ -4509,14 +4605,11 @@ async function dispatchToolOutcome(
         return publishBatch(typedItems, onProgress);
       }
       case "mindvault_subscribe_resource":
-        return subscribeResource(
-          requiredString(args, "resourceId"),
-          {
-            intervalMs: optionalNumber(args, "intervalMs"),
-            timeoutMs: optionalNumber(args, "timeoutMs"),
-            onProgress,
-          },
-        );
+        return subscribeResource(requiredString(args, "resourceId"), {
+          intervalMs: optionalNumber(args, "intervalMs"),
+          timeoutMs: optionalNumber(args, "timeoutMs"),
+          onProgress,
+        });
       case "mindvault_buy":
         return trackPurchaseAttempt(
           activeProfileName,
@@ -4533,7 +4626,7 @@ async function dispatchToolOutcome(
               args.wait,
               args.timeoutMs,
               args.intervalMs,
-              undefined,
+              optionalString(dryRunArgs, "idempotencyKey"),
               args.waitPolicy,
             ),
         );
@@ -4678,6 +4771,13 @@ async function dispatchToolOutcome(
         return recoverCatalogCache();
       case "mindvault_wallet_balances":
         return walletBalancesOutcome();
+      case "mindvault_portfolio_health":
+        return portfolioHealthOutcome({
+          minSpendableXlm: optionalString(args, "minSpendableXlm"),
+          minUsdcBalance: optionalString(args, "minUsdcBalance"),
+          maxConcurrency: typeof args.maxConcurrency === "number" ? args.maxConcurrency : undefined,
+          profiles: optionalStringArray(args, "profiles"),
+        });
       case "mindvault_server_endpoints":
         return serverEndpointsOutcome();
       default:
@@ -4761,36 +4861,87 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
           createProgressEmitter({ token: progressToken, send: extra.sendNotification }),
         )
       : undefined;
-  try {
-    const result = await measureTool(metrics, name, () =>
-      runCancellable(name, extra?.signal, () => dispatchToolOutcome(name, args, progress?.emit)),
-    );
-    // Opt-in structured telemetry stream (#891): one OTLP line to stderr per
-    // tool call when MINDVAULT_METRICS_EXPORT_CONSOLE is set, so a log
-    // collector or otel-collector can tail the export without touching stdout.
-    if (metricsExportToConsoleEnabled(process.env) && metrics.enabled) {
-      console.error(metricsExportLine(metrics.snapshot(), "otlp"));
-    }
-    return normalizeToolResult(name, result, outputSchemaFor);
-  } catch (err: any) {
-    if (isToolCanceled(err)) {
-      const transaction =
-        name === "mindvault_tx_status" && typeof args.txHash === "string"
-          ? { hash: args.txHash, status: "IN_PROGRESS" }
-          : undefined;
-      return canceledToolResult(name, transaction);
-    }
-    const mapped = mappedErrorOf(err);
-    return {
-      content: [{ type: "text", text: `Error: ${safeErrorMessage(err)}` }],
-      isError: true,
-      ...(mapped && !outputSchemaFor(name)
-        ? { structuredContent: { troubleshooting: troubleshootingHint(mapped) } }
-        : {}),
-    };
-  } finally {
-    await progress?.settle();
-  }
+
+  return withNewCorrelationId(async (correlationId) =>
+    withTracedSpan(
+      {
+        name: `mcp.tool.${name}`,
+        kind: "SERVER",
+        toolName: name,
+        correlationId,
+        root: true,
+        attributes: {
+          "mcp.tool.name": name,
+          "mindvault.correlation_id": correlationId,
+        },
+      },
+      async (traceCtx) => {
+        const startedAt = Date.now();
+        logToolStart(name, args as Record<string, unknown>);
+        try {
+          const result = await measureTool(metrics, name, () =>
+            runCancellable(name, extra?.signal, () =>
+              dispatchToolOutcome(name, args, progress?.emit),
+            ),
+          );
+          logToolSuccess(name, Date.now() - startedAt, { network: STELLAR_NETWORK });
+          // Opt-in structured telemetry stream (#891): one OTLP line to stderr per
+          // tool call when MINDVAULT_METRICS_EXPORT_CONSOLE is set, so a log
+          // collector or otel-collector can tail the export without touching stdout.
+          if (metricsExportToConsoleEnabled(process.env) && metrics.enabled) {
+            console.error(metricsExportLine(metrics.snapshot(), "otlp"));
+          }
+          return attachTraceContext(
+            attachCorrelationId(normalizeToolResult(name, result, outputSchemaFor), correlationId),
+            traceCtx,
+          );
+        } catch (err: any) {
+          const durationMs = Date.now() - startedAt;
+          if (isToolCanceled(err)) {
+            logToolError(name, durationMs, err, { errorCategory: "canceled" });
+            const transaction =
+              name === "mindvault_tx_status" && typeof args.txHash === "string"
+                ? { hash: args.txHash, status: "IN_PROGRESS" }
+                : undefined;
+            return attachTraceContext(
+              attachCorrelationId(canceledToolResult(name, transaction), correlationId),
+              traceCtx,
+            );
+          }
+          const mapped = mappedErrorOf(err);
+          logToolError(name, durationMs, err, {
+            errorCategory: mapped?.category,
+            httpStatus: mapped?.status,
+          });
+          return attachTraceContext(
+            attachCorrelationId(
+              {
+                content: [
+                  {
+                    type: "text",
+                    text: `Error: ${safeErrorMessage(err)}${traceSuffix(traceCtx.traceId)}`,
+                  },
+                ],
+                isError: true,
+                ...(mapped && !outputSchemaFor(name)
+                  ? {
+                      structuredContent: {
+                        troubleshooting: troubleshootingHint(mapped, traceCtx.traceId),
+                        traceId: traceCtx.traceId,
+                      },
+                    }
+                  : {}),
+              },
+              correlationId,
+            ),
+            traceCtx,
+          );
+        } finally {
+          await progress?.settle();
+        }
+      },
+    ),
+  );
 });
 
 server.setRequestHandler(ListPromptsRequestSchema, async () => ({
@@ -4847,6 +4998,7 @@ async function shutdown(signal: string): Promise<void> {
 }
 
 if (!process.env.VITEST) {
+  installStdioGuard();
   const transport = new StdioServerTransport();
 
   transport.onclose = () => shutdown("transport-close");

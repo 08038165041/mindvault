@@ -82,6 +82,24 @@ export {
   type UnknownRegistryEvent,
   type DecodedRegistryEvent,
 } from "./events.js";
+  CONTRACT_ERRORS,
+  RegistryContractError,
+  ContractNotFoundError,
+  ContractAuthorizationError,
+  ContractPausedError,
+  ContractConflictError,
+  ContractValidationError,
+  ContractStateError,
+  UnknownContractError,
+  createContractError,
+  parseContractError,
+  isRegistryContractError,
+  type ContractErrorCode,
+  type ContractErrorName,
+  type ContractErrorCategory,
+  type ContractErrorDescriptor,
+  type RegistryContractErrorOptions,
+} from "./errors.js";
 
 // Re-export everything the bindings generator produced. The Client class,
 // the Resource type, error variants, and network defaults all flow through.
