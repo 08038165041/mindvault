@@ -21,7 +21,7 @@ const configPath = join(root, ".markdown-link-check.json");
 const checkExternal = process.env.DOCS_LINKS_CHECK_EXTERNAL === "1";
 const configFlag = checkExternal ? [] : ["-c", configPath];
 
-const skipDirs = new Set(["node_modules", ".git", "dist", "target"]);
+const skipDirs = new Set(["node_modules", ".git", "dist", "target", ".pnpm-store"]);
 
 function* walkMarkdown(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

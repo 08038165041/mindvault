@@ -53,6 +53,36 @@ export {
   type DeployedMethodsQuery,
 } from "./bindingCheck.js";
 
+export {
+  SUPPORTED_EVENT_TOPICS,
+  decodeContractEvent,
+  isUnknownRegistryEvent,
+  type ScValInput,
+  type TopicsInput,
+  type VerificationStatusName,
+  type PaymentStateName,
+  type LeaseTierName,
+  type LeaseStateName,
+  type DisputeReasonName,
+  type SupportedEventTopic,
+  type RegisterContractEvent,
+  type SetPriceContractEvent,
+  type UpdateMetadataContractEvent,
+  type SetTagsContractEvent,
+  type TransferContractEvent,
+  type SetListedContractEvent,
+  type VerifyContractEvent,
+  type TombstoneContractEvent,
+  type DisputeContractEvent,
+  type PaymentContractEvent,
+  type RefundContractEvent,
+  type LeaseContractEvent,
+  type VaultRegistryEvent,
+  type UnknownEventReason,
+  type UnknownRegistryEvent,
+  type DecodedRegistryEvent,
+} from "./events.js";
+
 // Re-export everything the bindings generator produced. The Client class,
 // the Resource type, error variants, and network defaults all flow through.
 export * from "./generated/index.js";

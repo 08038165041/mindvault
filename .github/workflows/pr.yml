@@ -5,22 +5,111 @@ on:
     branches:
       - main
       - master
-    paths:
-      - "server/**"
-      - "web/**"
-      - "packages/**"
-      - "mcp/**"
-      - "contract/**"
-      - "package.json"
-      - "pnpm-lock.yaml"
-      - "pnpm-workspace.yaml"
-      - ".eslintrc.cjs"
-      - ".prettierrc"
-      - "prettier.config.js"
+
+permissions:
+  contents: read
+  pull-requests: read
 
 jobs:
+  pr-hygiene:
+    name: PR hygiene (lockfiles, commits, OpenAPI, markdown)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Enforce single package manager (reject package-lock.json / yarn.lock changes)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          CHANGED_LOCKFILES=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -E '(^|/)(package-lock\.json|yarn\.lock)$' || true)
+          if [ -n "$CHANGED_LOCKFILES" ]; then
+            echo "::error::Non-pnpm lockfile(s) modified or added: ${CHANGED_LOCKFILES}. MindVault uses pnpm exclusively (pnpm-lock.yaml)."
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          cache: "pnpm"
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Enforce Conventional Commits on PR commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$BASE_SHA" != "$HEAD_SHA" ]; then
+            pnpm exec commitlint --from "$BASE_SHA" --to "$HEAD_SHA" --verbose
+          fi
+
+      - name: Check OpenAPI spec drift
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-openapi-drift.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
+
+      - name: Check Markdown formatting on changed files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          CHANGED_MD=$(git diff --name-only --diff-filter=ACMR "$BASE_SHA" "$HEAD_SHA" \
+            | grep -E '\.md$' \
+            | grep -vxF -e 'contract/README.md' -e 'docs/contract-storage-footprint.md' || true)
+          if [ -n "$CHANGED_MD" ]; then
+            echo "$CHANGED_MD" | tr '\n' '\0' | xargs -0 pnpm exec prettier --check
+          else
+            echo "No changed Markdown files to format-check."
+          fi
+
+  workflow-lint:
+    name: Lint GitHub workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: actionlint
+      - name: Run actionlint
+        run: actionlint
+
+  changes:
+    name: Detect changed workspaces
+    runs-on: ubuntu-latest
+    outputs:
+      node: ${{ steps.filter.outputs.node }}
+      contract: ${{ steps.filter.outputs.contract }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          CHANGED=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
+          if echo "$CHANGED" | grep -qE '^(server|web|packages|mcp|scripts|tests)/|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.eslintrc\.cjs|\.prettierrc|prettier\.config\.js|\.github/workflows/pr\.yml)$'; then
+            echo "node=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "node=false" >> "$GITHUB_OUTPUT"
+          fi
+          if echo "$CHANGED" | grep -qE '^contract/|^\.github/workflows/pr\.yml$'; then
+            echo "contract=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "contract=false" >> "$GITHUB_OUTPUT"
+          fi
+
   node-ci:
     name: Typecheck, build, lint, and tests
+    needs: changes
+    if: needs.changes.outputs.node == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -47,12 +136,14 @@ jobs:
       # generator writes (after the same prettier pass the commit hook runs).
       - run: pnpm --filter @mindvault/mcp check-tool-docs
       - run: pnpm --filter @mindvault/mcp smoke:install
+      - run: node --test scripts/*.test.mjs
       - run: pnpm test
 
   contract-ci:
     name: Contract formatting, lint, and tests
+    needs: [changes, node-ci]
+    if: ${{ !cancelled() && needs.changes.outputs.contract == 'true' && (needs.node-ci.result == 'success' || needs.node-ci.result == 'skipped') }}
     runs-on: ubuntu-latest
-    needs: node-ci
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

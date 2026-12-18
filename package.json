@@ -61,14 +61,6 @@
   ],
   "license": "MIT",
   "pnpm": {
-    "auditConfig": {
-      "ignoreCves": [
-        "CVE-2026-14257"
-      ],
-      "ignoreGhsas": [
-        "GHSA-mh99-v99m-4gvg"
-      ]
-    },
     "overrides": {
       "axios": "^1.20.0",
       "ws": "^8.21.0",
