@@ -47,6 +47,7 @@ jobs:
       # generator writes (after the same prettier pass the commit hook runs).
       - run: pnpm --filter @mindvault/mcp check-tool-docs
       - run: pnpm --filter @mindvault/mcp smoke:install
+      - run: pnpm --filter @mindvault/mcp test:stdio
       - run: pnpm test
 
   contract-ci:

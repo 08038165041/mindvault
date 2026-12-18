@@ -6,9 +6,10 @@
  * by resource id and network. Errors are deterministic and agent-safe.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
-import { dirname, join } from "path";
+import { existsSync, readFileSync } from "fs";
+import { join } from "path";
 import { homedir } from "os";
+import { writeAtomically } from "./stateBackup.js";
 import { explorerTxUrl, resolveExplorerNetwork } from "./stellarExplorer.js";
 import type { ExplorerNetwork } from "@mindvault/registry-client";
 
@@ -136,8 +137,7 @@ export function loadPurchaseHistory(): PurchaseHistoryFile {
 
 function persist(store: PurchaseHistoryFile): void {
   const file = purchasesFilePath();
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify(store, null, 2), { mode: 0o600 });
+  writeAtomically(file, JSON.stringify(store, null, 2), 0o600);
 }
 
 /**
