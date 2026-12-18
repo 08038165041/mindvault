@@ -10,6 +10,13 @@
   "types": "./dist/cjs/index.d.ts",
   "exports": {
     ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./events": {
+      "types": "./dist/events.d.ts",
+      "import": "./dist/events.js"
+    }
       "import": {
         "types": "./dist/esm/index.d.ts",
         "default": "./dist/esm/index.js"
