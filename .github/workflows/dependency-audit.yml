@@ -6,44 +6,73 @@ on:
       - main
       - master
     paths:
-      - 'server/**'
-      - 'web/**'
-      - 'packages/**'
-      - 'mcp/**'
-      - 'contract/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - '.github/workflows/dependency-audit.yml'
+      - "server/**"
+      - "web/**"
+      - "packages/**"
+      - "mcp/**"
+      - "contract/**"
+      - "package.json"
+      - "**/package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".github/audit-allowlist.json"
+      - "scripts/dependency-audit.mjs"
+      - ".github/workflows/dependency-audit.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "package.json"
+      - "**/package.json"
+      - "pnpm-lock.yaml"
+      - "contract/Cargo.toml"
+      - "contract/Cargo.lock"
+      - ".github/audit-allowlist.json"
+      - "scripts/dependency-audit.mjs"
+      - ".github/workflows/dependency-audit.yml"
+  schedule:
+    # Weekly Monday 08:00 UTC check so newly published advisories are caught even without lockfile PRs.
+    - cron: "0 8 * * 1"
   workflow_dispatch:
+
+permissions: {}
 
 jobs:
   pnpm-audit:
     name: pnpm audit
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '20'
-          cache: 'pnpm'
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+          cache: "pnpm"
       - run: pnpm install --frozen-lockfile
-      - name: Report high-severity JS advisories
-        # Audit production dependencies only; high-severity noise in eslint/dev
-        # tooling (brace-expansion via typescript-eslint) is tracked separately.
-        run: pnpm audit --audit-level high --prod
+      - name: Audit production JS dependencies & allowlist
+        run: node scripts/dependency-audit.mjs --ecosystem npm
 
   cargo-audit:
     name: cargo audit
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
           tool: cargo-audit
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -53,7 +82,5 @@ jobs:
           key: ${{ runner.os }}-cargo-audit-${{ hashFiles('contract/Cargo.toml', 'contract/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-audit-
-      - name: Report RustSec advisories
-        working-directory: contract
-        run: cargo audit
-
+      - name: Audit Rust dependencies & allowlist
+        run: node scripts/dependency-audit.mjs --ecosystem cargo

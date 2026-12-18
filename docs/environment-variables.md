@@ -1,232 +1,192 @@
-# Environment Variables
+# Unified Environment Variable Matrix
 
-All variables are read by `server/src/config.ts` using Zod validation. If a required variable is missing or malformed, the server exits with a descriptive error at startup.
+Authoritative reference for every environment variable across **Server** (`server/src/config.ts`), **Web** (`web/.env.example`, `web/src/`), **MCP** (`mcp/src/config.ts`, `mcp/src/envReference.ts`), and **Contract / CI Deployments**.
 
-Copy `server/.env.example` to `server/.env` and fill in the values before running locally.
+> [!TIP]
+> Run `pnpm docs:env` (or `node scripts/check-env-docs.mjs`) to verify that every Zod config variable in `server/src/config.ts`, every config variable in `mcp/src/config.ts`, and every variable in `web/.env.example` stays documented here.
+
+- Server quick-start & copy-paste mainnet overrides: [`server-env.md`](server-env.md)
+- Complete auto-generated MCP variable inventory (48 knobs): [`mcp-env-variables.md`](mcp-env-variables.md)
+- Incident secret rotation & failover procedures: [`incident-response-runbook.md`](incident-response-runbook.md)
+
+---
+
+## Sensitivity Legend
+
+| Classification           | Handling Requirement                                                                                                                                                                                 |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Secret (Redact)**      | Grants fund movement, DB/storage admin access, billed API access, or privileged endpoints. Never commit to git, never expose in `VITE_*` browser bundles, and always redact in logs/support bundles. |
+| **Internal / Sensitive** | Infrastructure DSNs or collector endpoints (`SENTRY_DSN`, `OTEL_EXPORTER_OTLP_ENDPOINT`). Keep out of public bug reports.                                                                            |
+| **Public Config**        | Public URLs, network IDs, contract IDs, public `G...` addresses, and numeric limits. Safe in logs and client config.                                                                                 |
 
 ---
 
 ## Server
 
-| Variable   | Required | Default                 | Description                                                                                             |
-| ---------- | -------- | ----------------------- | ------------------------------------------------------------------------------------------------------- |
-| `PORT`     | no       | `4021`                  | TCP port the Express server listens on.                                                                 |
-| `BASE_URL` | no       | `http://localhost:4021` | Public base URL. Used to build `accessUrl` in API responses. Set to your deployed origin in production. |
+Validated at startup via Zod in `server/src/config.ts` (after `applyNetworkEnvDefaults` fills network presets from `STELLAR_NETWORK`). Missing or cross-network-mismatched variables cause an immediate `process.exit(1)`.
+
+Copy `server/.env.example` to `server/.env` before running locally.
+
+### Core HTTP & CORS
+
+| Variable          | Required | Default                 | Sensitivity   | Testnet vs Mainnet & Notes                                                                                               |
+| ----------------- | -------- | ----------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `NODE_ENV`        | no       | `development`           | Public Config | `development`, `production`, or `test`. In `production`, CORS restricts origins to `ALLOWED_ORIGINS` / `WEB_APP_URL`.    |
+| `PORT`            | no       | `4021`                  | Public Config | TCP port the Express server listens on.                                                                                  |
+| `BASE_URL`        | no       | `http://localhost:4021` | Public Config | Public origin of the API server; used to construct `accessUrl` in catalog responses. Set to `https://...` in production. |
+| `WEB_APP_URL`     | no       | `http://localhost:5173` | Public Config | Public origin of the web frontend (CORS fallback and redirects).                                                         |
+| `ALLOWED_ORIGINS` | no       | unset (`WEB_APP_URL`)   | Public Config | Comma-separated browser origins allowed by CORS in production.                                                           |
+
+### Stellar, x402 & `vault-registry`
+
+| Variable                     | Required | Default                            | Sensitivity         | Testnet vs Mainnet & Notes                                                                                                                                      |
+| ---------------------------- | -------- | ---------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STELLAR_NETWORK`            | no       | `testnet`                          | Public Config       | `testnet` or `mainnet`. Drives `applyNetworkEnvDefaults` for `NETWORK`, `SOROBAN_RPC_URL`, and `USDC_CONTRACT_ID`.                                              |
+| `NETWORK`                    | no       | from `STELLAR_NETWORK`             | Public Config       | x402 network ID: `stellar:testnet` (testnet) or `stellar:pubnet` (mainnet; `stellar:mainnet` accepted as alias).                                                |
+| `FACILITATOR_URL`            | no       | `https://www.x402.org/facilitator` | Public Config       | x402 facilitator URL for `/verify` and `/settle`.                                                                                                               |
+| `PAY_TO`                     | **yes**  | —                                  | Public Config       | Platform Stellar `G...` address receiving `POST /verify-content` fees. Must hold a USDC trustline on target network.                                            |
+| `AGENT_SECRET_KEY`           | **yes**  | —                                  | **Secret (Redact)** | Platform agent `S...` key used by verification/agent utilities and `setup-usdc`. Never commit.                                                                  |
+| `USDC_CONTRACT_ID`           | no       | from `STELLAR_NETWORK`             | Public Config       | Soroban USDC SAC: `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` (testnet) or `CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75` (mainnet). |
+| `SOROBAN_RPC_URL`            | no       | from `STELLAR_NETWORK`             | Public Config       | `https://soroban-testnet.stellar.org` (testnet) or `https://soroban.stellar.org` (mainnet). Must match `STELLAR_NETWORK`.                                       |
+| `VAULT_REGISTRY_CONTRACT_ID` | **yes**  | —                                  | Public Config       | Deployed `vault-registry` contract ID (`CDQKUIADLO5S5WEHEUTTXX2M45WAHVRU2PBEBD6ZGDKMOP5A72FJ3OD4` on testnet; deploy explicitly for mainnet).                   |
+| `REGISTRY_CONTRACT_ID`       | **yes**  | —                                  | Public Config       | Contract ID read by `registryClient.ts` and `eventListener.ts`. Keep identical to `VAULT_REGISTRY_CONTRACT_ID`.                                                 |
+| `REGISTRY_SECRET_KEY`        | **yes**  | —                                  | **Secret (Redact)** | Registry owner/deployer `S...` key for legacy register fallback, `delistOnChain`, and `retryPendingWorker`. Never commit.                                       |
+
+### AI Verification (OpenRouter)
+
+| Variable                              | Required | Default                     | Sensitivity         | Testnet vs Mainnet & Notes                                       |
+| ------------------------------------- | -------- | --------------------------- | ------------------- | ---------------------------------------------------------------- |
+| `OPENROUTER_API_KEY`                  | **yes**  | —                           | **Secret (Redact)** | OpenRouter API key for AI originality verification.              |
+| `OPENROUTER_MODEL`                    | no       | `anthropic/claude-sonnet-4` | Public Config       | OpenRouter model slug passed by `verificationService.ts`.        |
+| `VERIFICATION_PRICE`                  | no       | `0.10`                      | Public Config       | USDC fee charged per `POST /verify-content` request.             |
+| `VERIFICATION_PROMPT_COST_PER_1M`     | no       | `3`                         | Public Config       | USD per 1M prompt tokens used to estimate verification cost.     |
+| `VERIFICATION_COMPLETION_COST_PER_1M` | no       | `15`                        | Public Config       | USD per 1M completion tokens used to estimate verification cost. |
+
+### Supabase Postgres & Storage
+
+| Variable                  | Required | Default     | Sensitivity         | Testnet vs Mainnet & Notes                                                                                            |
+| ------------------------- | -------- | ----------- | ------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `DATABASE_URL`            | **yes**  | —           | **Secret (Redact)** | Supabase Postgres pooler URI (`postgresql://postgres.<ref>:<pass>@aws-0-<region>.pooler.supabase.com:6543/postgres`). |
+| `SUPABASE_URL`            | **yes**  | —           | Public Config       | Supabase project URL (`https://<project-ref>.supabase.co`).                                                           |
+| `SUPABASE_SERVICE_KEY`    | **yes**  | —           | **Secret (Redact)** | Supabase service-role JWT with full Storage/DB bypass privileges. Never expose to clients.                            |
+| `SUPABASE_STORAGE_BUCKET` | no       | `resources` | Public Config       | Private Supabase Storage bucket for uploaded files (`Public bucket = OFF`).                                           |
+
+### Limits, Security, Rate Limiting & Resilience
+
+| Variable                              | Required | Default                                                                                                                                    | Sensitivity         | Testnet vs Mainnet & Notes                                                                                           |
+| ------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `MAX_FILE_SIZE_MB`                    | no       | `50`                                                                                                                                       | Public Config       | Max upload size in MB enforced by Multer.                                                                            |
+| `MAX_JSON_BODY_SIZE`                  | no       | `1mb`                                                                                                                                      | Public Config       | Express JSON body parser limit (e.g. `1mb`, `512kb`).                                                                |
+| `ALLOWED_UPLOAD_MIME_TYPES`           | no       | `application/pdf,image/png,image/jpeg,image/gif,image/webp,text/plain,text/markdown,application/json,application/zip,video/mp4,audio/mpeg` | Public Config       | Comma-separated upload MIME allowlist.                                                                               |
+| `REDIS_URL`                           | no       | unset (in-memory)                                                                                                                          | **Secret (Redact)** | Optional Redis connection URL for shared sliding-window rate limits across instances. Redact credentials if present. |
+| `RATE_LIMIT_VERIFY_IP_MAX`            | no       | `10`                                                                                                                                       | Public Config       | Max `POST /verify-content` calls per IP per window.                                                                  |
+| `RATE_LIMIT_VERIFY_IP_WINDOW_MS`      | no       | `60000`                                                                                                                                    | Public Config       | Window (ms) for verify IP rate limiter.                                                                              |
+| `RATE_LIMIT_VERIFY_WALLET_MAX`        | no       | `5`                                                                                                                                        | Public Config       | Max `POST /verify-content` calls per payer wallet per window.                                                        |
+| `RATE_LIMIT_VERIFY_WALLET_WINDOW_MS`  | no       | `3600000`                                                                                                                                  | Public Config       | Window (ms) for verify wallet rate limiter.                                                                          |
+| `RATE_LIMIT_PUBLISH_IP_MAX`           | no       | `20`                                                                                                                                       | Public Config       | Max publish calls per IP per window.                                                                                 |
+| `RATE_LIMIT_PUBLISH_IP_WINDOW_MS`     | no       | `60000`                                                                                                                                    | Public Config       | Window (ms) for publish IP rate limiter.                                                                             |
+| `RATE_LIMIT_PUBLISH_WALLET_MAX`       | no       | `10`                                                                                                                                       | Public Config       | Max publish calls per publisher wallet per window.                                                                   |
+| `RATE_LIMIT_PUBLISH_WALLET_WINDOW_MS` | no       | `3600000`                                                                                                                                  | Public Config       | Window (ms) for publish wallet rate limiter.                                                                         |
+| `REQUIRE_REQUEST_SIGNATURE`           | no       | `false`                                                                                                                                    | Public Config       | Require HMAC-SHA256 `X-Signature` / `X-Timestamp` headers on publisher mutations (`docs/request-signature.md`).      |
+| `SIGNATURE_MAX_SKEW_MS`               | no       | `300000`                                                                                                                                   | Public Config       | Maximum clock skew (ms) accepted on `X-Timestamp` (default 5 min).                                                   |
+| `REQUEST_TIMEOUT_MS`                  | no       | `30000`                                                                                                                                    | Public Config       | Per-request timeout (ms); returns `503` if upstreams hang.                                                           |
+| `GRACEFUL_SHUTDOWN_TIMEOUT_MS`        | no       | `10000`                                                                                                                                    | Public Config       | Max drain time (ms) on `SIGTERM` / `SIGINT` before forced exit.                                                      |
+| `IDEMPOTENCY_TTL_MS`                  | no       | `86400000`                                                                                                                                 | Public Config       | Publish `Idempotency-Key` retention window (default 24h).                                                            |
+| `CATALOG_CACHE_TTL_MS`                | no       | `10000`                                                                                                                                    | Public Config       | Short-lived in-memory cache TTL (ms) for catalog/preview reads.                                                      |
+| `CATALOG_CACHE_MAX_KEYS`              | no       | `200`                                                                                                                                      | Public Config       | Max distinct filter/sort/pagination cache keys (FIFO eviction).                                                      |
+
+### Server Observability (Optional Runtime & Zod)
+
+| Variable                      | Required | Default            | Sensitivity          | Testnet vs Mainnet & Notes                                                                       |
+| ----------------------------- | -------- | ------------------ | -------------------- | ------------------------------------------------------------------------------------------------ |
+| `METRICS_TOKEN`               | no       | unset (disabled)   | **Secret (Redact)**  | Bearer or `?token=` secret gating `GET /metrics`. Keep unset or protected in production.         |
+| `SENTRY_DSN`                  | no       | unset (disabled)   | Internal / Sensitive | Sentry DSN for server exception reporting (`server/src/lib/sentry.ts`).                          |
+| `LOG_LEVEL`                   | no       | `info`             | Public Config        | Pino log level (`server/src/lib/logger.ts`: `trace`, `debug`, `info`, `warn`, `error`, `fatal`). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | no       | unset (disabled)   | Internal / Sensitive | OpenTelemetry OTLP/HTTP trace exporter URL (`server/src/tracing.ts`). Zero overhead when unset.  |
+| `OTEL_SERVICE_NAME`           | no       | `mindvault-server` | Public Config        | OpenTelemetry service name attribute (`server/src/tracing.ts`).                                  |
+
+> [!NOTE]
+> `server/scripts/e2e-test.ts` also accepts optional `E2E_BASE_URL`, `E2E_NETWORK`, `E2E_SOROBAN_RPC_URL`, `E2E_REGISTRY_CONTRACT_ID`, `E2E_SECRET_KEY`, `E2E_PUBLIC_KEY`, `E2E_SKIP_ONCHAIN`, and `E2E_SKIP_PAYWALL` overrides for local/CI end-to-end verification only.
 
 ---
 
-## Stellar / x402
+## Web (`web/`)
 
-| Variable           | Required | Default                            | Description                                                                                                                                             |
-| ------------------ | -------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NETWORK`          | no       | `stellar:testnet`                  | x402 network identifier. Use `stellar:testnet` for testnet, `stellar:mainnet` for mainnet.                                                              |
-| `FACILITATOR_URL`  | no       | `https://www.x402.org/facilitator` | x402 facilitator endpoint used to verify and settle payments.                                                                                           |
-| `PAY_TO`           | **yes**  | —                                  | Platform Stellar wallet address (`G...`). Receives verification fees ($0.10 USDC per verification).                                                     |
-| `AGENT_SECRET_KEY` | **yes**  | —                                  | Platform agent secret key (`S...`). Signs Soroban auth entries when the server pays for content verification autonomously. **Never commit this value.** |
+Vite inlines every `VITE_*` variable into static browser assets at build time (`web/dist/`). **Never place secret keys in `web/.env`.**
 
-Example (testnet):
-
-```
-NETWORK=stellar:testnet
-FACILITATOR_URL=https://www.x402.org/facilitator
-PAY_TO=GB6LGS25BCTVQSIXNCXDTRH5OHKBXFB4CPCNPOCFXCZJVLFAJNL5KHM
-AGENT_SECRET_KEY=<your-stellar-secret-key>
-```
+| Variable               | Required | Default                                                       | Sensitivity         | Testnet vs Mainnet & Notes                                                                                                                    |
+| ---------------------- | -------- | ------------------------------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VITE_API_URL`         | no       | `""` (same origin); `http://localhost:4021` in `.env.example` | Public Config       | Public URL of the MindVault Express API (`web/src/api/*`, `PurchasesDashboard.tsx`).                                                          |
+| `VITE_STELLAR_NETWORK` | no       | `testnet`                                                     | Public Config       | `testnet`, `mainnet`, `pubnet`, or `public`. Controls Stellar Explorer links (`stellarExplorer.ts`) and x402 browser payments (`x402Buy.ts`). |
+| `VITE_SENTRY_DSN`      | no       | unset (disabled)                                              | Public Config       | Browser Sentry DSN (`web/src/lib/sentry.ts`).                                                                                                 |
+| `VITE_API_KEY`         | no       | `""`                                                          | **Secret (Redact)** | Optional dev/local publisher API key convenience (`web/src/App.tsx`). Leave unset in public production builds.                                |
 
 ---
 
-## Soroban / Vault Registry
+## MCP (`mcp/`)
 
-| Variable                     | Required | Default                               | Description                                                                                                                                                                                                         |
-| ---------------------------- | -------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SOROBAN_RPC_URL`            | no       | `https://soroban-testnet.stellar.org` | Soroban RPC endpoint. Override for mainnet (`https://soroban-mainnet.stellar.org`) or a self-hosted node.                                                                                                           |
-| `VAULT_REGISTRY_CONTRACT_ID` | **yes**  | —                                     | Contract ID of the deployed `vault-registry` Soroban contract. The testnet canonical deployment is `CDQKUIADLO5S5WEHEUTTXX2M45WAHVRU2PBEBD6ZGDKMOP5A72FJ3OD4`. See `contract/README.md` for how to deploy your own. |
-| `REGISTRY_CONTRACT_ID`       | **yes**  | —                                     | Alias for the vault registry contract ID (same contract, read by the registry client package).                                                                                                                      |
-| `REGISTRY_SECRET_KEY`        | **yes**  | —                                     | Secret key of the registry deployer / owner account. Required to write entries to the on-chain registry. **Never commit this value.**                                                                               |
+Core configuration is resolved in `mcp/src/config.ts`, and all **48** MCP runtime, guardrail, timeout, retry, cache, and audit variables are cataloged in [`docs/mcp-env-variables.md`](mcp-env-variables.md) (generated from `mcp/src/envReference.ts`).
 
-> `SOROBAN_RPC_URL`, `VAULT_REGISTRY_CONTRACT_ID`, and `REGISTRY_CONTRACT_ID` refer to the same contract and RPC. Both variable names appear in `config.ts` for backward compatibility; keep them in sync.
+### Core `mcp/src/config.ts` & Secret/Guardrail Highlights
 
----
+| Variable                                           | Required                         | Default                                                                        | Sensitivity          | Testnet vs Mainnet & Notes                                                                                                               |
+| -------------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------ | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `STELLAR_NETWORK`                                  | no                               | `testnet`                                                                      | Public Config        | `testnet`, `mainnet`, `pubnet`, or `public`. Selects network preset.                                                                     |
+| `NETWORK`                                          | no                               | preset (`stellar:testnet` / `stellar:pubnet`)                                  | Public Config        | x402 payment network identifier.                                                                                                         |
+| `MINDVAULT_URL`                                    | no                               | `https://mindvault-hyr3.onrender.com`                                          | Public Config        | MindVault API base URL for catalog, publish, and buy tools.                                                                              |
+| `VAULT_REGISTRY_CONTRACT_ID`                       | no (testnet) / **yes** (mainnet) | preset default on testnet; empty on mainnet                                    | Public Config        | `vault-registry` contract ID (`CDQKUIADLO5S5WEHEUTTXX2M45WAHVRU2PBEBD6ZGDKMOP5A72FJ3OD4` on testnet; must be set explicitly on mainnet). |
+| `SPONSORED_ACCOUNT_URL`                            | no                               | `https://stellar-sponsored-agent-account.onrender.com`                         | Public Config        | Sponsored-account service for `mindvault_setup_wallet`.                                                                                  |
+| `HORIZON_URL`                                      | no                               | preset (`https://horizon-testnet.stellar.org` / `https://horizon.stellar.org`) | Public Config        | Horizon endpoint for balance/account lookups.                                                                                            |
+| `SOROBAN_RPC_URL`                                  | no                               | preset (`https://soroban-testnet.stellar.org` / `https://soroban.stellar.org`) | Public Config        | Primary Soroban RPC endpoint (`MINDVAULT_SOROBAN_RPC_URLS` provides failover list).                                                      |
+| `PLATFORM_WALLET_ADDRESS`                          | no                               | unset                                                                          | Public Config        | Platform operator `G...` wallet inspected by `mindvault_wallet_balances`.                                                                |
+| `USDC_CONTRACT_ID`                                 | no                               | preset USDC SAC                                                                | Public Config        | Soroban USDC SAC override (non-preset override emits startup warning).                                                                   |
+| `MINDVAULT_AGENT_SECRET`                           | no                               | unset (uses `~/.mindvault/state.json`)                                         | **Secret (Redact)**  | Fallback `S...` key. Prefer `mindvault_setup_wallet` profiles; `mindvault_verify_install` flags secret-named env vars.                   |
+| `MINDVAULT_ALLOW_MAINNET`                          | no                               | unset (`per-call-confirm`)                                                     | Public Config        | Set `1`/`true`/`yes` to allow mainnet mutations without `confirmMainnet: true` (fail-safe parser).                                       |
+| `MINDVAULT_READ_ONLY`                              | no                               | unset (full surface)                                                           | Public Config        | Set `1`/`true`/`yes`/`on` to restrict MCP to `readOnlyHint: true` tools only.                                                            |
+| `MINDVAULT_CONFIRM_PAID_OPERATIONS`                | no                               | `off`                                                                          | Public Config        | `off`, `usdc`, or `all`. Requires `confirmPaid: true` on spend/mutation calls.                                                           |
+| `MINDVAULT_MAX_AUTO_PAY_USDC`                      | no                               | `10`                                                                           | Public Config        | Max automatic x402 payment in USDC (`mindvault_buy`).                                                                                    |
+| `MINDVAULT_AUDIT_LOG` / `MINDVAULT_AUDIT_LOG_FILE` | no                               | unset                                                                          | Internal / Sensitive | Set `MINDVAULT_AUDIT_LOG=1` (and optional JSONL path) for tool audit trails.                                                             |
 
-## OpenRouter (AI Verification)
-
-| Variable             | Required | Default                     | Description                                                                                                                   |
-| -------------------- | -------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `OPENROUTER_API_KEY` | **yes**  | —                           | API key for [OpenRouter](https://openrouter.ai). Used by the verification agent to call the LLM. **Never commit this value.** |
-| `OPENROUTER_MODEL`   | no       | `anthropic/claude-sonnet-4` | Model identifier passed to OpenRouter. Any model available on OpenRouter works.                                               |
-
----
-
-## Supabase
-
-| Variable                  | Required | Default     | Description                                                                                                                                                |
-| ------------------------- | -------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`            | **yes**  | —           | Postgres connection string from Supabase (pooler recommended). Format: `postgresql://postgres.xxx:password@aws-0-region.pooler.supabase.com:6543/postgres` |
-| `SUPABASE_URL`            | **yes**  | —           | Supabase project URL. Format: `https://<project-ref>.supabase.co`                                                                                          |
-| `SUPABASE_SERVICE_KEY`    | **yes**  | —           | Supabase service-role JWT. Used by the storage client to upload/download files. **Never commit this value.**                                               |
-| `SUPABASE_STORAGE_BUCKET` | no       | `resources` | Storage bucket name for uploaded file resources. Create the bucket in the Supabase dashboard before use.                                                   |
+See [`docs/mcp-env-variables.md`](mcp-env-variables.md) for all remaining MCP timeout, retry, failover, cache, preview, and logging variables (`MINDVAULT_HTTP_TIMEOUT_MS`, `MINDVAULT_RETRY_ATTEMPTS`, `MCP_LOG_LEVEL`, etc.).
 
 ---
 
-## Limits
+## Contract & CI/CD Deployments
 
-| Variable             | Required | Default | Description                                                                                     |
-| -------------------- | -------- | ------- | ----------------------------------------------------------------------------------------------- |
-| `MAX_FILE_SIZE_MB`   | no       | `50`    | Maximum size for file upload resources, in megabytes. Enforced by the multer middleware.        |
-| `VERIFICATION_PRICE` | no       | `0.10`  | Price in USDC charged per content verification (the x402-paywalled `/verify-content` endpoint). |
+| Variable                     | Scope                                          | Required               | Default            | Sensitivity         | Purpose                                                                     |
+| ---------------------------- | ---------------------------------------------- | ---------------------- | ------------------ | ------------------- | --------------------------------------------------------------------------- |
+| `STELLAR_NETWORK`            | `scripts/generate-bindings.mjs`                | no                     | `testnet`          | Public Config       | Network passed to `stellar contract bindings typescript`.                   |
+| `VAULT_REGISTRY_CONTRACT_ID` | `scripts/generate-bindings.mjs`, `stellar` CLI | yes (for bindings/ops) | testnet deployment | Public Config       | Target contract ID for bindings regeneration and `stellar contract invoke`. |
+| `SERVER_DEPLOY_HOOK`         | `.github/workflows/deploy.yml`                 | yes (CD)               | —                  | **Secret (Redact)** | Webhook URL triggering server deployment.                                   |
+| `WEB_DEPLOY_HOOK`            | `.github/workflows/deploy.yml`                 | yes (CD)               | —                  | **Secret (Redact)** | Webhook URL triggering static frontend deployment.                          |
+| `SERVER_URL`                 | `.github/workflows/deploy.yml`                 | yes (CD)               | —                  | Public Config       | Public API URL probed by post-deploy `/health` smoke check.                 |
+| `WEB_URL`                    | `.github/workflows/deploy.yml`                 | no                     | —                  | Public Config       | Optional public web URL for post-deploy smoke check.                        |
 
-### MCP automatic payment ceiling
+---
 
-`mindvault_buy` will not automatically settle an x402 payment above
-`MINDVAULT_MAX_AUTO_PAY_USDC`, which defaults to `10` USDC. Set this environment
-variable to a non-negative decimal amount with up to seven decimal places to
-adjust the ceiling.
+## Testnet vs Mainnet Preset Summary
 
-For a resource above the configured ceiling, pass `maxAutoPayUsdc` to
-`mindvault_buy` with an amount at least equal to the advertised price. This is a
-per-call override; it does not change the configured default.
+| Setting                                    | Testnet                                                    | Mainnet                                                    |
+| ------------------------------------------ | ---------------------------------------------------------- | ---------------------------------------------------------- |
+| `STELLAR_NETWORK` / `VITE_STELLAR_NETWORK` | `testnet`                                                  | `mainnet`                                                  |
+| `NETWORK` (x402)                           | `stellar:testnet`                                          | `stellar:pubnet`                                           |
+| `SOROBAN_RPC_URL`                          | `https://soroban-testnet.stellar.org`                      | `https://soroban.stellar.org`                              |
+| `HORIZON_URL`                              | `https://horizon-testnet.stellar.org`                      | `https://horizon.stellar.org`                              |
+| `USDC_CONTRACT_ID`                         | `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA` | `CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75` |
+| `VAULT_REGISTRY_CONTRACT_ID`               | `CDQKUIADLO5S5WEHEUTTXX2M45WAHVRU2PBEBD6ZGDKMOP5A72FJ3OD4` | _Required explicit mainnet contract ID_                    |
 
-```bash
-MINDVAULT_MAX_AUTO_PAY_USDC=5
-```
+Startup validation in `packages/registry-client/src/validateNetwork.ts` (enforced by `server/src/config.ts` and `mcp/src/diagnostics.ts`) rejects cross-network mismatches (e.g. `STELLAR_NETWORK=testnet` paired with `https://soroban.stellar.org` or `stellar:pubnet`).
 
-### MCP catalog preview size limits
+---
 
-Titles and descriptions are publisher-supplied and unbounded at the source, so a
-single listing could otherwise fill an agent's context window. `mindvault_preview`
-caps them before the response is serialized:
+## Diagnosing Missing or Invalid Variables
 
-- Each free-text field (`title`, `description`) is clipped to
-  `MINDVAULT_PREVIEW_FIELD_MAX_CHARS` characters (default `1000`).
-- If the serialized response is still larger than `MINDVAULT_PREVIEW_MAX_BYTES`
-  (default `8192`), the description and then the title are shrunk further until
-  it fits. A non-zero budget below `1024` is raised to `1024`, the room the
-  identity fields and the truncation notice need.
+If `server` fails at startup, Zod prints each invalid field before exiting (`process.exit(1)`):
 
-Set either variable to `0` to disable that limit.
-
-Identity fields — `id`, `price`, `accessUrl`, `type`, `verificationStatus` — are
-never shortened, and the limit is applied per field rather than to the encoded
-JSON, so the response is always parseable. When anything was clipped, the
-response carries a `truncated` block:
-
-```json
-{
-  "id": "cm7x8y9z",
-  "title": "Stellar Payments Dataset",
-  "description": "Ledger-level payment records… [truncated: 1000 of 54321 characters]",
-  "price": "$1.5 USDC",
-  "accessUrl": "https://example.com/cm7x8y9z",
-  "truncated": {
-    "fields": ["description"],
-    "notice": "Preview shortened to fit the response size limit. Buy the resource for the full content, or raise MINDVAULT_PREVIEW_MAX_BYTES / MINDVAULT_PREVIEW_FIELD_MAX_CHARS."
-  }
+```text
+invalid environment variables: {
+  PAY_TO: { _errors: ["PAY_TO (platform wallet address) is required"] }
 }
 ```
 
-```bash
-MINDVAULT_PREVIEW_MAX_BYTES=16384
-MINDVAULT_PREVIEW_FIELD_MAX_CHARS=2000
-```
-
----
-
-## Diagnosing Missing Variables
-
-If the server exits immediately on startup, the Zod validation error will list every missing or invalid variable:
-
-```
-Invalid environment variables:
-{
-  PAY_TO: [ "PAY_TO (platform wallet address) is required" ],
-  AGENT_SECRET_KEY: [ "AGENT_SECRET_KEY (platform agent secret) is required" ]
-}
-```
-
-Fix each item in `server/.env` and restart.
-
----
-
-## Secrets Checklist
-
-The following values **must never be committed** to version control:
-
-- `AGENT_SECRET_KEY` — spending capability over the platform wallet
-- `REGISTRY_SECRET_KEY` — write access to the on-chain registry
-- `OPENROUTER_API_KEY` — billed API access
-- `SUPABASE_SERVICE_KEY` — full database and storage access
-- `DATABASE_URL` — direct Postgres access including password
-
-All other variables are either public addresses or non-sensitive configuration. `server/.env` is in `.gitignore`; verify before committing.
-
----
-
-## MCP
-
-| Variable                            | Required | Default   | Description                                                                                                                                             |
-| ----------------------------------- | -------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `STELLAR_NETWORK`                   | no       | `testnet` | MCP deployment target (`testnet` or `mainnet` / `pubnet` / `public`).                                                                                   |
-| `MINDVAULT_ALLOW_MAINNET`           | no       | unset     | Set to `1` / `true` / `yes` to allow gated MCP mutations and buys on mainnet without per-call `confirmMainnet`. Parsed fail-safe: anything else — `0` / `false` / `no` / `off`, or an unrecognized value — keeps per-call confirmation, and a set-but-ineffective value raises a startup warning (#606). |
-| `MINDVAULT_READ_ONLY`               | no       | unset     | Set to `1` / `true` / `yes` / `on` to restrict the MCP server to catalog browsing. Only read-only tools are advertised and all others are refused.      |
-| `MINDVAULT_CONFIRM_PAID_OPERATIONS` | no       | `off`     | `off`, `usdc`, or `all`. Requires `confirmPaid: true` on tools that spend, independently of network. An unrecognized value is an error, not a fallback. |
-| `MINDVAULT_HTTP_TIMEOUT_MS`         | no       | `15000`   | Request deadline for the MindVault API and sponsored-account service. `0` disables.                                                                     |
-| `MINDVAULT_HORIZON_TIMEOUT_MS`      | no       | `15000`   | Request deadline for Horizon balance/account reads. `0` disables.                                                                                       |
-| `MINDVAULT_SOROBAN_TIMEOUT_MS`      | no       | `20000`   | Request deadline for Soroban RPC calls. `0` disables.                                                                                                   |
-| `MINDVAULT_PAYMENT_TIMEOUT_MS`      | no       | `45000`   | Request deadline for x402 paid fetches, which include on-chain settlement. `0` disables.                                                                |
-| `MINDVAULT_RETRY_ATTEMPTS`          | no       | `3`       | Total attempts (including the first) for idempotent MCP calls. `1` disables retrying.                                                                   |
-| `MINDVAULT_RETRY_BASE_DELAY_MS`     | no       | `250`     | Backoff delay before the first retry; doubles each attempt.                                                                                             |
-| `MINDVAULT_RETRY_MAX_DELAY_MS`      | no       | `4000`    | Ceiling on the backoff delay before jitter is applied.                                                                                                  |
-| `MINDVAULT_PREVIEW_MAX_BYTES`       | no       | `8192`    | Byte ceiling for a `mindvault_preview` response. `0` disables; values below `1024` are raised to it.                                                    |
-| `MINDVAULT_PREVIEW_FIELD_MAX_CHARS` | no       | `1000`    | Character ceiling for each free-text preview field (`title`, `description`). `0` disables.                                                              |
-
-Timeouts are enforced with `AbortController`. Retries apply to idempotent calls only — catalog `GET`s, Horizon reads, and Soroban `getTransaction` — and never to x402 payments, which could settle twice. See [`mcp-timeouts-retries.md`](./mcp-timeouts-retries.md) for budgets, policy, and tuning guidance.
-
-On mainnet, MCP tools that mutate state or spend funds (`mindvault_buy`, `mindvault_publish`, `mindvault_register`, `mindvault_register_onchain`, `mindvault_setup_wallet`, `mindvault_reset`, `mindvault_update_metadata`, `mindvault_set_price`, `mindvault_transfer_ownership`, `mindvault_set_listed`) require either `confirmMainnet: true` on the tool call or `MINDVAULT_ALLOW_MAINNET=1`. Read-only tools are unrestricted. See [`mainnet-deployment-checklist.md`](./mainnet-deployment-checklist.md#mcp-mainnet-guardrails).
-
-### MCP read-only mode
-
-`MINDVAULT_READ_ONLY=1` turns the MCP server into a catalog browser. It is set on the server process and cannot be lifted by a tool argument — unlike `confirmMainnet`, which an agent supplies from inside the very call you wanted to prevent.
-
-Two things change together. `tools/list` advertises only tools whose definition declares `readOnlyHint: true`, so an agent does not plan around a tool it cannot use; and the dispatcher refuses every other tool, so a client working from a cached tool list — or guessing a name — is still stopped. The refusal names the tools that remain available.
-
-Read-only classification comes from the `readOnlyHint` annotation each tool already advertises, so a tool added later is covered by whatever it declares about itself.
-
-```
-MINDVAULT_READ_ONLY=1
-```
-
-Browsing, search, preview, registry lookups, wallet info, purchase history, and the diagnostic tools stay available. Everything that mutates state, spends funds, or changes stored credentials is refused — including dry runs, which are exempt from the paid-operation policy below but not from this one: read-only mode is about what the server is for, not about what a call costs.
-
-### MCP paid-operation confirmation
-
-`MINDVAULT_CONFIRM_PAID_OPERATIONS` requires an explicit `confirmPaid: true` before a tool spends from the agent wallet. It is independent of the network (unlike the mainnet guardrail, which never fires on testnet) and of the amount (unlike `MINDVAULT_MAX_AUTO_PAY_USDC`, which stops one large purchase but not a hundred small ones).
-
-| Value  | Effect                                                                                                                                                     |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `off`  | Default. No confirmation required. The mainnet guardrail and the auto-pay ceiling still apply.                                                             |
-| `usdc` | `mindvault_publish` and `mindvault_buy` require `confirmPaid: true`.                                                                                       |
-| `all`  | Additionally `mindvault_register_onchain`, `mindvault_update_metadata`, `mindvault_set_price`, `mindvault_transfer_ownership`, and `mindvault_set_listed`. |
-
-```
-MINDVAULT_CONFIRM_PAID_OPERATIONS=usdc
-```
-
-Dry runs (`dryRun: true` on publish or buy) are never gated — they submit no payment, and requiring confirmation would mean confirming a spend in order to find out what the spend would be. `mindvault_setup_wallet` is not gated either: account creation runs through the sponsored-account service, so the agent's own wallet funds nothing.
-
-The policies compose rather than replace one another. A mainnet buy above the auto-pay ceiling with `MINDVAULT_CONFIRM_PAID_OPERATIONS=usdc` must satisfy all three guardrails; `confirmPaid` does not stand in for `confirmMainnet`, or the reverse.
-
-An unrecognized value (`true`, `1`, `yes`) raises an error on the first paid call rather than silently falling back to `off`. A typo in a safety setting that quietly disables it is worse than one that fails loudly.
-
----
-
-## Mainnet-Specific Notes
-
-When deploying to mainnet, change:
-
-- `NETWORK` → `stellar:mainnet`
-- `SOROBAN_RPC_URL` → `https://soroban-mainnet.stellar.org`
-- `VAULT_REGISTRY_CONTRACT_ID` / `REGISTRY_CONTRACT_ID` → your mainnet contract ID (requires redeployment)
-- `PAY_TO` → your mainnet wallet address
-- `BASE_URL` → your production domain
-
-See [`docs/mainnet-deployment-checklist.md`](./mainnet-deployment-checklist.md) for the full migration guide.
+If `validateNetworkConfig` finds a cross-network mismatch, `config_network_mismatch` is logged and startup aborts. For MCP startup diagnostics, run `mindvault_verify_install` and `mindvault_network_profile`.

@@ -8,6 +8,7 @@ import {
   resourceExists,
 } from "../services/registryClient.js";
 import { getLogger } from "../lib/logger.js";
+import { usdcToStroops } from "../utils/usdc.js";
 
 const WORKER_INTERVAL_MS = 60_000;
 const MAX_RETRY_ATTEMPTS = 3;
@@ -15,21 +16,40 @@ const MAX_RETRY_ATTEMPTS = 3;
 const retryCounts = new Map<string, number>();
 
 let intervalHandle: ReturnType<typeof setInterval> | null = null;
+let stopped = false;
+let activeTick: Promise<void> | null = null;
+
+function runTick(): void {
+  if (stopped || activeTick) return;
+  const run = tick().finally(() => {
+    if (activeTick === run) {
+      activeTick = null;
+    }
+  });
+  activeTick = run;
+}
 
 export function startRetryPendingWorker(): void {
+  if (intervalHandle) return;
+  stopped = false;
   getLogger().info(
     { event: "retry_worker_start", intervalMs: WORKER_INTERVAL_MS },
     "starting retry-pending worker",
   );
 
-  tick();
-  intervalHandle = setInterval(tick, WORKER_INTERVAL_MS);
+  runTick();
+  intervalHandle = setInterval(runTick, WORKER_INTERVAL_MS);
+  intervalHandle.unref?.();
 }
 
-export function stopRetryPendingWorker(): void {
+export async function stopRetryPendingWorker(): Promise<void> {
+  stopped = true;
   if (intervalHandle) {
     clearInterval(intervalHandle);
     intervalHandle = null;
+  }
+  if (activeTick) {
+    await activeTick;
   }
   retryCounts.clear();
 }
@@ -51,6 +71,7 @@ async function tick(): Promise<void> {
     );
 
     for (const resource of stuck) {
+      if (stopped) break;
       await retryResource(resource);
     }
   } catch (err) {
@@ -97,7 +118,7 @@ async function retryResource(resource: typeof resources.$inferSelect): Promise<v
       "re-attempting on-chain registration",
     );
 
-    const priceStroops = Math.round(parseFloat(resource.price) * 10_000_000);
+    const priceStroops = usdcToStroops(resource.price.trim());
     const metadata = JSON.stringify({
       title: resource.title,
       description: resource.description ?? "",
@@ -107,7 +128,7 @@ async function retryResource(resource: typeof resources.$inferSelect): Promise<v
     const tx = await registryClient.register({
       creator: registryKeypair.publicKey(),
       id: resource.id,
-      price: BigInt(priceStroops),
+      price: priceStroops,
       metadata,
       tags: [],
     });

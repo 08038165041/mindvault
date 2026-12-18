@@ -1,11 +1,17 @@
 import type { NextFunction, Request, Response } from "express";
-import { incInFlight, decInFlight } from "../lib/lifecycle.js";
+import { incInFlight, decInFlight, isAccepting } from "../lib/lifecycle.js";
 
-// Counts in-flight requests so graceful shutdown (issue #112) can wait for them
+// Counts in-flight requests so graceful shutdown (issue #112 / #363) can wait for them
 // to drain. Mirrors requestContext's res.on("finish") lifecycle hook; "close"
 // covers clients that disconnect before the response finishes.
 export function inFlightMiddleware(_req: Request, res: Response, next: NextFunction): void {
   incInFlight();
+
+  // If shutdown has already begun, advertise Connection: close so keep-alive
+  // clients close sockets promptly once this response completes.
+  if (!isAccepting() && !res.headersSent) {
+    res.setHeader("Connection", "close");
+  }
 
   let settled = false;
   const release = () => {

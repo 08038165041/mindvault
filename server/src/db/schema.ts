@@ -3,6 +3,7 @@ import {
   text,
   real,
   integer,
+  bigint,
   boolean,
   timestamp,
   pgEnum,
@@ -113,11 +114,93 @@ export const payments = pgTable(
       .references(() => resources.id),
     payerAddress: text("payer_address").notNull(),
     recipientAddress: text("recipient_address").notNull(),
-    amount: text("amount").notNull(), // USDC amount
+    amount: text("amount").notNull(), // Normalized USDC display amount
+    amountStroops: bigint("amount_stroops", { mode: "bigint" }).notNull(), // Exact 7-decimal USDC stroops (#361)
     paidAt: timestamp("paid_at").defaultNow().notNull(),
   },
   (table) => ({
     // Payment history is queried per payer wallet (#285).
     payerAddressIdx: index("idx_payments_payer_address").on(table.payerAddress),
+    // Publisher analytics and leaderboard aggregate payments by resource and recipient (#361).
+    resourceRecipientIdx: index("idx_payments_resource_recipient").on(
+      table.resourceId,
+      table.recipientAddress,
+    ),
+  }),
+);
+
+export const WEBHOOK_SUBSCRIBABLE_EVENTS = [
+  "resource.purchased",
+  "resource.verified",
+  "resource.flagged",
+] as const;
+
+export const WEBHOOK_EVENT_TYPES = [...WEBHOOK_SUBSCRIBABLE_EVENTS, "webhook.test"] as const;
+
+export type WebhookSubscribableEvent = (typeof WEBHOOK_SUBSCRIBABLE_EVENTS)[number];
+export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
+
+export const webhookDeliveryStatusEnum = pgEnum("webhook_delivery_status", [
+  "pending",
+  "delivered",
+  "retrying",
+  "dead_letter",
+]);
+
+// Publisher webhooks — registered endpoints receiving real-time purchase & verification events (#360)
+export const publisherWebhooks = pgTable(
+  "publisher_webhooks",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => createId()),
+    publisherId: text("publisher_id")
+      .notNull()
+      .references(() => publishers.id, { onDelete: "cascade" }),
+    url: text("url").notNull(),
+    secret: text("secret").notNull(),
+    events: jsonb("events").$type<WebhookSubscribableEvent[]>().notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => ({
+    publisherIdx: index("idx_publisher_webhooks_publisher_id").on(table.publisherId),
+  }),
+);
+
+// Webhook deliveries — outbound event delivery attempts, retry state, and dead-letter records (#360)
+export const webhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => createId()),
+    webhookId: text("webhook_id")
+      .notNull()
+      .references(() => publisherWebhooks.id, { onDelete: "cascade" }),
+    publisherId: text("publisher_id")
+      .notNull()
+      .references(() => publishers.id, { onDelete: "cascade" }),
+    eventType: text("event_type").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    status: webhookDeliveryStatusEnum("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    maxAttempts: integer("max_attempts").notNull().default(5),
+    lastStatusCode: integer("last_status_code"),
+    lastError: text("last_error"),
+    nextAttemptAt: timestamp("next_attempt_at"),
+    deliveredAt: timestamp("delivered_at"),
+    deadLetteredAt: timestamp("dead_lettered_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => ({
+    webhookIdx: index("idx_webhook_deliveries_webhook_id").on(table.webhookId),
+    publisherIdx: index("idx_webhook_deliveries_publisher_id").on(table.publisherId),
+    statusNextAttemptIdx: index("idx_webhook_deliveries_status_next_attempt").on(
+      table.status,
+      table.nextAttemptAt,
+    ),
   }),
 );

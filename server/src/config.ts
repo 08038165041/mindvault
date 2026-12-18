@@ -6,6 +6,7 @@ import {
   validateNetworkConfig,
 } from "@mindvault/registry-client";
 import { rootLogger } from "./lib/logger.js";
+import { parseAllowedOrigins, validateAllowedOrigins } from "./lib/corsConfig.js";
 
 const envWithDefaults = applyNetworkEnvDefaults(process.env);
 
@@ -55,9 +56,12 @@ const envSchema = z.object({
     .string()
     .min(1, "REGISTRY_SECRET_KEY (deployer / owner secret) is required"),
 
-  // Metrics endpoint token — if set, requests to /metrics must supply it via
-  // Bearer auth or ?token=. If unset, the endpoint is disabled.
+  // Metrics endpoint protection — when METRICS_TOKEN is set, requests to /metrics
+  // must supply it via Bearer auth or ?token= (or come from METRICS_ALLOWED_CIDRS).
   METRICS_TOKEN: z.string().optional(),
+  // Optional comma-separated list of CIDRs permitted to scrape /metrics without a token
+  // (e.g. "127.0.0.1/32,10.0.0.0/8,::1/128").
+  METRICS_ALLOWED_CIDRS: z.string().optional(),
 
   // Admin endpoint token — if set, requests to /admin/* must supply it via
   // Authorization: Bearer <token> or X-Admin-Token. If unset, admin endpoints
@@ -83,6 +87,17 @@ const envSchema = z.object({
   // pricing; override per model if you change OPENROUTER_MODEL.
   VERIFICATION_PROMPT_COST_PER_1M: z.coerce.number().nonnegative().default(3),
   VERIFICATION_COMPLETION_COST_PER_1M: z.coerce.number().nonnegative().default(15),
+  // OpenRouter resilience controls (#357): per-request AbortController timeout,
+  // bounded transient-error retries with jitter, and circuit breaker thresholds.
+  VERIFICATION_TIMEOUT_MS: z.coerce.number().int().min(100).default(15_000),
+  VERIFICATION_MAX_RETRIES: z.coerce.number().int().min(0).max(5).default(2),
+  VERIFICATION_RETRY_BASE_MS: z.coerce.number().int().min(10).default(250),
+  VERIFICATION_CIRCUIT_FAILURE_THRESHOLD: z.coerce.number().int().min(1).default(5),
+  VERIFICATION_CIRCUIT_RESET_MS: z.coerce.number().int().min(1_000).default(30_000),
+
+  // Resumable paid downloads (#356): HMAC-signed short-lived access tokens.
+  DOWNLOAD_TOKEN_SECRET: z.string().min(16).optional(),
+  DOWNLOAD_TOKEN_TTL_SECONDS: z.coerce.number().int().min(10).max(86_400).default(900),
 
   // Rate limiting (verify-content + publish)
   RATE_LIMIT_VERIFY_IP_MAX: z.coerce.number().default(10),
@@ -105,8 +120,15 @@ const envSchema = z.object({
   // Per-request timeout — slow upstreams (RPC, facilitator) return 503 instead
   // of hanging the connection.
   REQUEST_TIMEOUT_MS: z.coerce.number().default(30_000),
-  // Max time to drain in-flight requests on SIGTERM/SIGINT before forcing exit.
+  // Max time to drain in-flight requests and workers on SIGTERM/SIGINT before forcing exit.
   GRACEFUL_SHUTDOWN_TIMEOUT_MS: z.coerce.number().default(10_000),
+  // Alias for GRACEFUL_SHUTDOWN_TIMEOUT_MS; takes precedence when explicitly set.
+  SHUTDOWN_TIMEOUT_MS: z.coerce.number().positive().optional(),
+  // Webhook delivery engine tuning.
+  WEBHOOK_MAX_CONCURRENCY: z.coerce.number().int().min(1).default(5),
+  WEBHOOK_TIMEOUT_MS: z.coerce.number().int().min(500).default(10_000),
+  WEBHOOK_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(5),
+  WEBHOOK_BASE_BACKOFF_MS: z.coerce.number().int().min(100).default(1_000),
   // How long a publish Idempotency-Key is remembered so retries return the
   // original result instead of creating a duplicate (default 24h).
   IDEMPOTENCY_TTL_MS: z.coerce.number().default(86_400_000),
@@ -145,6 +167,25 @@ if (networkIssues.length > 0) {
   for (const issue of networkIssues) {
     rootLogger.error({ field: issue.field }, issue.message);
   }
+  process.exit(1);
+}
+
+try {
+  validateAllowedOrigins(
+    parseAllowedOrigins(parsed.data.ALLOWED_ORIGINS, parsed.data.WEB_APP_URL),
+    {
+      isProduction: parsed.data.NODE_ENV === "production",
+      credentials: true,
+    },
+  );
+} catch (err) {
+  rootLogger.error(
+    {
+      event: "config_cors_invalid",
+      error: err instanceof Error ? err.message : String(err),
+    },
+    "invalid CORS configuration",
+  );
   process.exit(1);
 }
 

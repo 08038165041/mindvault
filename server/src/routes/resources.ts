@@ -1,3 +1,4 @@
+import { pipeline } from "node:stream/promises";
 import { Router, type Router as RouterType } from "express";
 import { apiKeyAuth } from "../middleware/apiKeyAuth.js";
 import { requestSignatureAuth } from "../middleware/requestSignatureAuth.js";
@@ -15,6 +16,7 @@ import {
   CATALOG_DEFAULT_LIMIT,
 } from "../schemas/requests.js";
 import { dynamicPaywall } from "../middleware/dynamicPaywall.js";
+import { downloadTokenAuth } from "../middleware/downloadTokenAuth.js";
 import {
   createFileResource,
   createLinkResource,
@@ -25,7 +27,8 @@ import {
   delistResource,
   getResourceById,
 } from "../services/resourceService.js";
-import { downloadFile } from "../storage/supabaseStorage.js";
+import { downloadFile, streamFile, StorageDownloadError } from "../storage/supabaseStorage.js";
+import { signDownloadToken, type DownloadTokenPayload } from "../lib/downloadToken.js";
 import { db } from "../db/client.js";
 import { payments, resources } from "../db/schema.js";
 import { eq } from "drizzle-orm";
@@ -44,6 +47,8 @@ import {
   submitSignedTx,
 } from "../services/registryClient.js";
 import { parsePayerFromXPayment } from "../lib/parseXPayment.js";
+import { dispatchResourcePurchasedEvent } from "../services/webhookService.js";
+import { normalizeUsdcAmount, usdcToStroops } from "../utils/usdc.js";
 
 const router: RouterType = Router();
 
@@ -236,8 +241,8 @@ router.get("/resources/:id/thumbnail", async (req, res) => {
   }
 });
 
-// GET /resources/:id — access resource (x402 paywalled)
-router.get("/resources/:id", dynamicPaywall, async (req, res) => {
+// GET /resources/:id — access resource (x402 paywalled or resumable signed download token)
+router.get("/resources/:id", downloadTokenAuth, dynamicPaywall, async (req, res) => {
   const resource = (req as any).resource;
 
   // Record payment — best-effort payer extraction, never blocks delivery
@@ -252,8 +257,38 @@ router.get("/resources/:id", dynamicPaywall, async (req, res) => {
         { event: "x_payment_parse_error", resourceId: resource.id, error: parseError },
         "failed to parse X-Payment header; payer recorded as unknown",
       );
+  const resumedToken = (req as any).downloadToken as DownloadTokenPayload | undefined;
+
+  let paymentId: string;
+  let paymentAmount = String(resource.price);
+  let paymentRecipient = String(resource.walletAddress);
+  let paymentPaidAt: Date | string = new Date().toISOString();
+  let downloadToken: string;
+  let downloadTokenExpiresAt: number;
+
+  if (resumedToken) {
+    paymentId = resumedToken.paymentId;
+    downloadToken =
+      (req.headers["x-download-token"] as string | undefined) ??
+      (typeof req.query.downloadToken === "string" ? req.query.downloadToken : "");
+    downloadTokenExpiresAt = resumedToken.exp;
+  } else {
+    // Record payment — best-effort payer extraction, never blocks delivery
+    let payerAddress = "unknown";
+    const paymentHeader = req.headers["x-payment"];
+    if (paymentHeader && typeof paymentHeader === "string") {
+      const { payer, parseError } = parsePayerFromXPayment(paymentHeader);
+      if (payer) {
+        payerAddress = payer;
+      } else if (parseError) {
+        getLogger().warn(
+          { event: "x_payment_parse_error", resourceId: resource.id, error: parseError },
+          "failed to parse X-Payment header; payer recorded as unknown",
+        );
+      }
     }
-  }
+
+  const { amount: normalizedAmount, amountStroops } = normalizeUsdcAmount(resource.price);
 
   const [payment] = await db
     .insert(payments)
@@ -261,9 +296,52 @@ router.get("/resources/:id", dynamicPaywall, async (req, res) => {
       resourceId: resource.id,
       payerAddress,
       recipientAddress: resource.walletAddress,
-      amount: resource.price,
+      amount: normalizedAmount,
+      amountStroops,
     })
     .returning();
+    const [payment] = await db
+      .insert(payments)
+      .values({
+        resourceId: resource.id,
+        payerAddress,
+        recipientAddress: resource.walletAddress,
+        amount: resource.price,
+      })
+      .returning();
+
+    paymentId = payment.id;
+    paymentAmount = String(payment.amount);
+    paymentRecipient = payment.recipientAddress;
+    paymentPaidAt = payment.paidAt;
+
+    const issued = signDownloadToken({
+      paymentId,
+      resourceId: resource.id,
+      payerAddress,
+    });
+    downloadToken = issued.token;
+    downloadTokenExpiresAt = issued.expiresAt;
+  }
+
+  // Notify subscribed publisher webhooks asynchronously — never blocks resource delivery (#360).
+  if (resource.publisherId && payment) {
+    void dispatchResourcePurchasedEvent({
+      publisherId: resource.publisherId,
+      resourceId: resource.id,
+      resourceTitle: resource.title,
+      paymentId: payment.id,
+      payerAddress,
+      recipientAddress: payment.recipientAddress,
+      amount: payment.amount,
+      paidAt: payment.paidAt,
+    }).catch((err) => {
+      getLogger().warn(
+        { event: "webhook_purchase_dispatch_error", resourceId: resource.id, err },
+        "failed to dispatch purchase webhook",
+      );
+    });
+  }
 
   if (resource.resourceType === "link") {
     res.json({
@@ -271,32 +349,117 @@ router.get("/resources/:id", dynamicPaywall, async (req, res) => {
       receipt: {
         paymentId: payment.id,
         amount: payment.amount,
+        amountStroops: payment.amountStroops.toString(),
+        paymentId,
+        amount: paymentAmount,
         currency: "USDC",
-        paidTo: payment.recipientAddress,
-        paidAt: payment.paidAt,
+        paidTo: paymentRecipient,
+        paidAt: paymentPaidAt,
       },
+      downloadToken,
+      downloadTokenExpiresAt,
     });
     return;
   }
 
-  // Stream file from Supabase Storage
+  // Stream file from Supabase Storage without buffering into Node heap (#356)
   if (!resource.storagePath) {
     res.status(500).json({ error: "Resource file not found" });
     return;
   }
 
-  // Add receipt info in headers for file downloads
-  res.setHeader("X-Payment-Id", payment.id);
-  res.setHeader("X-Payment-Amount", `${payment.amount} USDC`);
-  res.setHeader("X-Payment-Recipient", payment.recipientAddress);
+  // Add receipt & resumable download token headers for file downloads
+  res.setHeader("X-Payment-Id", paymentId);
+  res.setHeader("X-Payment-Amount", `${paymentAmount} USDC`);
+  res.setHeader("X-Payment-Recipient", paymentRecipient);
+  if (downloadToken) {
+    res.setHeader("X-Download-Token", downloadToken);
+    res.setHeader("X-Download-Token-Expires-At", String(downloadTokenExpiresAt));
+  }
+  if (resumedToken) {
+    res.setHeader("X-Download-Token-Resumed", "true");
+  }
 
-  const { buffer, mimeType } = await downloadFile(resource.storagePath);
-  res.setHeader("Content-Type", mimeType);
-  res.setHeader(
-    "Content-Disposition",
-    `attachment; filename="${resource.storagePath.split("/").pop()}"`,
-  );
-  res.send(buffer);
+  const abortController = new AbortController();
+  const abortStream = () => {
+    if (!abortController.signal.aborted) {
+      abortController.abort(new Error("Client disconnected"));
+    }
+  };
+  req.once("aborted", abortStream);
+  res.once("close", () => {
+    if (!res.writableEnded) {
+      abortStream();
+    }
+  });
+
+  const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : undefined;
+  const ifNoneMatch =
+    typeof req.headers["if-none-match"] === "string" ? req.headers["if-none-match"] : undefined;
+
+  let fileStreamResult;
+  try {
+    fileStreamResult = await streamFile(resource.storagePath, {
+      rangeHeader,
+      ifNoneMatch,
+      signal: abortController.signal,
+    });
+  } catch (err) {
+    if (abortController.signal.aborted) {
+      return;
+    }
+    if (err instanceof StorageDownloadError) {
+      res.status(err.status === 404 ? 404 : 502).json({
+        error: err.status === 404 ? "Resource file not found" : "Failed to stream resource file",
+      });
+      return;
+    }
+    throw err;
+  }
+
+  res.setHeader("Accept-Ranges", fileStreamResult.acceptRanges);
+  if (fileStreamResult.etag) {
+    res.setHeader("ETag", fileStreamResult.etag);
+  }
+  if (fileStreamResult.contentRange) {
+    res.setHeader("Content-Range", fileStreamResult.contentRange);
+  }
+  if (fileStreamResult.contentLength !== undefined) {
+    res.setHeader("Content-Length", String(fileStreamResult.contentLength));
+  }
+
+  if (fileStreamResult.status === 304) {
+    res.status(304).end();
+    return;
+  }
+
+  if (fileStreamResult.status === 416) {
+    res.status(416).end();
+    return;
+  }
+
+  const filename = resource.storagePath.split("/").pop() || "download";
+  res.setHeader("Content-Type", fileStreamResult.mimeType);
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  res.status(fileStreamResult.status);
+
+  if (!fileStreamResult.stream) {
+    res.end();
+    return;
+  }
+
+  try {
+    await pipeline(fileStreamResult.stream, res);
+  } catch (err) {
+    if (abortController.signal.aborted || res.destroyed) {
+      return;
+    }
+    if (!res.headersSent) {
+      res.status(502).json({ error: "Failed to stream resource file" });
+      return;
+    }
+    res.destroy(err instanceof Error ? err : undefined);
+  }
 });
 
 // DELETE /resources/:id — delist a resource (authenticated, owner only)
@@ -475,7 +638,7 @@ router.post(
         }
       } else {
         // Legacy flow: server signs and submits
-        const priceStroops = BigInt(Math.round(parseFloat(resource.price) * 1_000_000_0));
+        const priceStroops = usdcToStroops(resource.price.trim());
         const tx = await (registryClient as any).register(
           {
             creator: resource.walletAddress,
