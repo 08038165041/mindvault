@@ -46,6 +46,32 @@ export function requestContextMiddleware(req: Request, res: Response, next: Next
   res.setHeader(REQUEST_ID_HEADER, correlationId);
   res.setHeader(CORRELATION_ID_HEADER, correlationId);
 
+  const rawRoute = req.path ?? req.originalUrl ?? req.url;
+
+  runWithRequestContext(
+    correlationId,
+    () => {
+      const log = getLogger();
+      const start = Date.now();
+
+      res.on("finish", () => {
+        log.info(
+          {
+            event: "http_request",
+            correlationId,
+            method: req.method,
+            path: req.originalUrl || req.url,
+            statusCode: res.statusCode,
+            durationMs: Date.now() - start,
+          },
+          "request completed",
+        );
+      });
+
+      next();
+    },
+    rawRoute,
+  );
   runWithRequestContext(correlationId, () => {
     const log = getLogger();
     const start = Date.now();

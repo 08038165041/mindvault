@@ -16,6 +16,7 @@ export const rootLogger: Logger = pino({
 type RequestContext = {
   requestId: string;
   log: Logger;
+  route?: string;
 };
 
 const requestContext = new AsyncLocalStorage<RequestContext>();
@@ -29,7 +30,11 @@ export function getRequestId(): string | undefined {
   return requestContext.getStore()?.requestId;
 }
 
-export function runWithRequestContext<T>(requestId: string, fn: () => T): T {
+export function getRequestRoute(): string | undefined {
+  return requestContext.getStore()?.route;
+}
+
+export function runWithRequestContext<T>(requestId: string, fn: () => T, route?: string): T {
   const log = rootLogger.child({ requestId });
-  return requestContext.run({ requestId, log }, fn);
+  return requestContext.run({ requestId, log, route }, fn);
 }

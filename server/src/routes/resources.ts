@@ -47,6 +47,7 @@ import {
   submitSignedTx,
 } from "../services/registryClient.js";
 import { parsePayerFromXPayment } from "../lib/parseXPayment.js";
+import { dispatchResourcePurchasedEvent } from "../services/webhookService.js";
 import { normalizeUsdcAmount, usdcToStroops } from "../utils/usdc.js";
 
 const router: RouterType = Router();
@@ -308,6 +309,25 @@ router.get("/resources/:id", downloadTokenAuth, dynamicPaywall, async (req, res)
     });
     downloadToken = issued.token;
     downloadTokenExpiresAt = issued.expiresAt;
+  }
+
+  // Notify subscribed publisher webhooks asynchronously — never blocks resource delivery (#360).
+  if (resource.publisherId && payment) {
+    void dispatchResourcePurchasedEvent({
+      publisherId: resource.publisherId,
+      resourceId: resource.id,
+      resourceTitle: resource.title,
+      paymentId: payment.id,
+      payerAddress,
+      recipientAddress: payment.recipientAddress,
+      amount: payment.amount,
+      paidAt: payment.paidAt,
+    }).catch((err) => {
+      getLogger().warn(
+        { event: "webhook_purchase_dispatch_error", resourceId: resource.id, err },
+        "failed to dispatch purchase webhook",
+      );
+    });
   }
 
   if (resource.resourceType === "link") {

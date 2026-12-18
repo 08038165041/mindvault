@@ -56,9 +56,12 @@ const envSchema = z.object({
     .string()
     .min(1, "REGISTRY_SECRET_KEY (deployer / owner secret) is required"),
 
-  // Metrics endpoint token — if set, requests to /metrics must supply it via
-  // Bearer auth or ?token=. If unset, the endpoint is disabled.
+  // Metrics endpoint protection — when METRICS_TOKEN is set, requests to /metrics
+  // must supply it via Bearer auth or ?token= (or come from METRICS_ALLOWED_CIDRS).
   METRICS_TOKEN: z.string().optional(),
+  // Optional comma-separated list of CIDRs permitted to scrape /metrics without a token
+  // (e.g. "127.0.0.1/32,10.0.0.0/8,::1/128").
+  METRICS_ALLOWED_CIDRS: z.string().optional(),
 
   // Sentry error tracking — when DSN is set, unhandled errors are reported.
   SENTRY_DSN: z.string().url().optional(),
@@ -103,8 +106,15 @@ const envSchema = z.object({
   // Per-request timeout — slow upstreams (RPC, facilitator) return 503 instead
   // of hanging the connection.
   REQUEST_TIMEOUT_MS: z.coerce.number().default(30_000),
-  // Max time to drain in-flight requests on SIGTERM/SIGINT before forcing exit.
+  // Max time to drain in-flight requests and workers on SIGTERM/SIGINT before forcing exit.
   GRACEFUL_SHUTDOWN_TIMEOUT_MS: z.coerce.number().default(10_000),
+  // Alias for GRACEFUL_SHUTDOWN_TIMEOUT_MS; takes precedence when explicitly set.
+  SHUTDOWN_TIMEOUT_MS: z.coerce.number().positive().optional(),
+  // Webhook delivery engine tuning.
+  WEBHOOK_MAX_CONCURRENCY: z.coerce.number().int().min(1).default(5),
+  WEBHOOK_TIMEOUT_MS: z.coerce.number().int().min(500).default(10_000),
+  WEBHOOK_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(5),
+  WEBHOOK_BASE_BACKOFF_MS: z.coerce.number().int().min(100).default(1_000),
   // How long a publish Idempotency-Key is remembered so retries return the
   // original result instead of creating a duplicate (default 24h).
   IDEMPOTENCY_TTL_MS: z.coerce.number().default(86_400_000),

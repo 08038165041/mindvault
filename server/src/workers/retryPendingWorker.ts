@@ -16,21 +16,40 @@ const MAX_RETRY_ATTEMPTS = 3;
 const retryCounts = new Map<string, number>();
 
 let intervalHandle: ReturnType<typeof setInterval> | null = null;
+let stopped = false;
+let activeTick: Promise<void> | null = null;
+
+function runTick(): void {
+  if (stopped || activeTick) return;
+  const run = tick().finally(() => {
+    if (activeTick === run) {
+      activeTick = null;
+    }
+  });
+  activeTick = run;
+}
 
 export function startRetryPendingWorker(): void {
+  if (intervalHandle) return;
+  stopped = false;
   getLogger().info(
     { event: "retry_worker_start", intervalMs: WORKER_INTERVAL_MS },
     "starting retry-pending worker",
   );
 
-  tick();
-  intervalHandle = setInterval(tick, WORKER_INTERVAL_MS);
+  runTick();
+  intervalHandle = setInterval(runTick, WORKER_INTERVAL_MS);
+  intervalHandle.unref?.();
 }
 
-export function stopRetryPendingWorker(): void {
+export async function stopRetryPendingWorker(): Promise<void> {
+  stopped = true;
   if (intervalHandle) {
     clearInterval(intervalHandle);
     intervalHandle = null;
+  }
+  if (activeTick) {
+    await activeTick;
   }
   retryCounts.clear();
 }
@@ -52,6 +71,7 @@ async function tick(): Promise<void> {
     );
 
     for (const resource of stuck) {
+      if (stopped) break;
       await retryResource(resource);
     }
   } catch (err) {

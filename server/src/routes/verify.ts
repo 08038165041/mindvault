@@ -14,6 +14,7 @@ import { network, sharedX402ResourceServer } from "../lib/x402.js";
 import { verifyIpRateLimit, verifyWalletRateLimit } from "../middleware/rateLimiters.js";
 import { validate } from "../middleware/validate.js";
 import { verifyContentSchema } from "../schemas/requests.js";
+import { dispatchVerificationCompletedEvent } from "../services/webhookService.js";
 
 const router: RouterType = Router();
 
@@ -108,6 +109,32 @@ router.post(
           listed: result.isOriginal,
         })
         .where(eq(resources.id, resourceId));
+
+      // Notify subscribed publisher webhooks asynchronously (#360)
+      void (async () => {
+        const resourceRow = await db
+          .select({ publisherId: resources.publisherId, title: resources.title })
+          .from(resources)
+          .where(eq(resources.id, resourceId))
+          .then((rows) => rows[0] ?? null);
+
+        if (resourceRow?.publisherId) {
+          await dispatchVerificationCompletedEvent({
+            publisherId: resourceRow.publisherId,
+            resourceId,
+            resourceTitle: resourceRow.title,
+            verificationId: verification.id,
+            isOriginal: result.isOriginal,
+            confidence: result.confidence,
+            flags: result.flags,
+          });
+        }
+      })().catch((err) => {
+        getLogger().warn(
+          { event: "webhook_verification_dispatch_error", resourceId, err },
+          "failed to dispatch verification webhook",
+        );
+      });
     }
 
     res.json(result);

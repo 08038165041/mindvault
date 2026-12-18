@@ -1,8 +1,21 @@
+import { createHash } from "node:crypto";
 import { Router, type Router as RouterType } from "express";
 import { openApiSpec } from "../openapi.js";
 
 const router: RouterType = Router();
 
+const serializedSpec = JSON.stringify(openApiSpec);
+export const openApiSpecEtag = `"${createHash("sha256").update(serializedSpec).digest("hex").slice(0, 16)}"`;
+
+function etagMatches(ifNoneMatch: string | undefined, currentEtag: string): boolean {
+  if (!ifNoneMatch) return false;
+  if (ifNoneMatch.trim() === "*") return true;
+  const normalizedTarget = currentEtag.replace(/^W\//, "");
+  return ifNoneMatch
+    .split(",")
+    .map((part) => part.trim().replace(/^W\//, ""))
+    .some((candidate) => candidate === normalizedTarget);
+}
 export const SWAGGER_UI_VERSION = "5.18.2";
 export const SWAGGER_UI_CSS_URL = `https://unpkg.com/swagger-ui-dist@${SWAGGER_UI_VERSION}/swagger-ui.css`;
 export const SWAGGER_UI_CSS_INTEGRITY =
@@ -24,14 +37,23 @@ const SWAGGER_INIT_SCRIPT = `window.addEventListener("DOMContentLoaded", functio
 `;
 
 /**
- * GET /openapi.json — machine-readable OpenAPI 3.0 spec
+ * GET /openapi.json — machine-readable OpenAPI 3.1.0 spec with ETag caching (#362)
  */
-router.get("/openapi.json", (_req, res) => {
+router.get("/openapi.json", (req, res) => {
   res.setHeader("Cache-Control", "public, max-age=300");
-  res.json(openApiSpec);
+  res.setHeader("ETag", openApiSpecEtag);
+
+  if (etagMatches(req.headers["if-none-match"], openApiSpecEtag)) {
+    res.status(304).end();
+    return;
+  }
+
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.send(serializedSpec);
 });
 
 /**
+ * GET /docs — Swagger UI (uses the official Swagger UI CDN so no extra npm package is required)
  * GET /docs/swagger-init.js — externalized Swagger UI bootstrap script so /docs
  * does not need 'unsafe-inline' in script-src.
  */
