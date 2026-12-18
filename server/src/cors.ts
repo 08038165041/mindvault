@@ -10,8 +10,14 @@ export const X402_ALLOWED_HEADERS = [
   "x-signature",
   "Idempotency-Key",
   "x-request-id",
+  "x-correlation-id",
+  "traceparent",
+  "tracestate",
   "PAYMENT-SIGNATURE",
   "X-Payment",
+  "Range",
+  "If-None-Match",
+  "X-Download-Token",
 ] as const;
 
 /** Headers the server exposes for x402 flows and payment receipts. */
@@ -20,9 +26,18 @@ export const X402_EXPOSED_HEADERS = [
   "PAYMENT-RESPONSE",
   "X-PAYMENT-RESPONSE",
   "x-request-id",
+  "x-correlation-id",
+  "traceparent",
   "X-Payment-Id",
   "X-Payment-Amount",
   "X-Payment-Recipient",
+  "X-Download-Token",
+  "X-Download-Token-Expires-At",
+  "X-Download-Token-Resumed",
+  "Accept-Ranges",
+  "Content-Range",
+  "Content-Length",
+  "ETag",
 ] as const;
 
 export function parseAllowedOrigins(raw: string | undefined, fallback: string): string[] {

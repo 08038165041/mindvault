@@ -27,6 +27,14 @@ vi.mock("../services/resourceService.js", () => ({
 
 vi.mock("../storage/supabaseStorage.js", () => ({
   downloadFile: vi.fn(),
+  streamFile: vi.fn(),
+  StorageDownloadError: class StorageDownloadError extends Error {
+    readonly status: number;
+    constructor(message: string, status: number) {
+      super(message);
+      this.status = status;
+    }
+  },
 }));
 
 vi.mock("../db/client.js", () => ({

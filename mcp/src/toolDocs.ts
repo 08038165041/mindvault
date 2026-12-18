@@ -40,6 +40,7 @@ export function groupOf(name: string): string {
       "mindvault_setup_wallet",
       "mindvault_wallet_info",
       "mindvault_wallet_balances",
+      "mindvault_portfolio_health",
       "mindvault_import_wallet",
     ].includes(name)
   )

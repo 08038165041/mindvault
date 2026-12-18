@@ -43,4 +43,14 @@ module.exports = {
     "@typescript-eslint/no-namespace": "off",
     "@typescript-eslint/triple-slash-reference": "off",
   },
+  overrides: [
+    {
+      files: ["mcp/src/**/*.ts"],
+      rules: {
+        // Stdio MCP servers reserve stdout strictly for JSON-RPC 2.0 frames (#436).
+        // Accidental console.log/info/warn/debug calls must fail lint; use logger.* or console.error.
+        "no-console": ["error", { allow: ["error"] }],
+      },
+    },
+  ],
 };
